@@ -1,0 +1,78 @@
+<section class="panel replay-panel" id="race" *ngIf="race as run">
+        <div class="panel-heading replay-heading">
+          <div>
+            <p class="section-kicker">03 / RACE SIMULATION</p>
+            <h2>{{ run.scenario_name }} <span class="replay-id">#{{ run.simulation_id }}</span></h2>
+          </div>
+          <div class="race-heading-right">
+            <span class="result-chip"><span class="status-dot"></span> SIMULATED</span>
+            <span class="race-distance">{{ run.race_laps }} LAPS</span>
+          </div>
+        </div>
+
+        <div class="race-event-strip" *ngIf="run.safety_car_laps.length || run.rain_laps.length">
+          <span class="event-strip-label">SCENARIO EVENTS</span>
+          <span class="event-tag" *ngFor="let lap of run.safety_car_laps"><b>SC</b> Lap {{ lap }}</span>
+          <span class="event-tag rain-tag" *ngFor="let lap of run.rain_laps"><b>RAIN</b> Lap {{ lap }}</span>
+        </div>
+
+        <div class="replay-layout">
+          <div class="chart-column">
+            <div class="chart-title-row">
+              <div><strong>Lap-time trace</strong><span> · {{ run.model_description }}</span></div>
+              <div class="chart-lap">LAP <b>{{ replayLap }}</b><span> / {{ run.race_laps }}</span></div>
+            </div>
+            <div class="chart-wrap">
+              <svg class="lap-chart" viewBox="0 0 840 220" role="img" aria-label="Lap-time replay chart through the selected lap">
+                <line x1="44" y1="24" x2="822" y2="24" class="chart-grid"></line>
+                <line x1="44" y1="78" x2="822" y2="78" class="chart-grid"></line>
+                <line x1="44" y1="132" x2="822" y2="132" class="chart-grid"></line>
+                <line x1="44" y1="186" x2="822" y2="186" class="chart-grid"></line>
+                <line x1="44" y1="18" x2="44" y2="190" class="chart-axis"></line>
+                <line x1="44" y1="190" x2="822" y2="190" class="chart-axis"></line>
+                <path *ngFor="let car of run.cars; let index = index" [attr.d]="currentChartPath(car)"
+                  [attr.stroke]="carColor(index)" class="chart-path"></path>
+                <text x="44" y="210" class="chart-label">LAP 1</text>
+                <text x="790" y="210" class="chart-label">LAP {{ replayLap }}</text>
+              </svg>
+            </div>
+            <div class="chart-legend">
+              <span *ngFor="let car of run.cars; let index = index">
+                <i [style.background-color]="carColor(index)"></i>{{ car.name }}
+              </span>
+            </div>
+            <div class="replay-controls">
+              <button type="button" class="play-button" (click)="isPlaying ? pauseReplay() : playReplay()"
+                [attr.aria-label]="isPlaying ? 'Pause replay' : 'Play replay'">
+                <span>{{ isPlaying ? 'Ⅱ' : '▶' }}</span>
+              </button>
+              <span class="replay-control-label">{{ isPlaying ? 'REPLAYING' : 'REPLAY' }}</span>
+              <input type="range" class="replay-slider" min="1" [max]="run.race_laps"
+                [ngModel]="replayLap" (ngModelChange)="seekReplay($event)" aria-label="Select replay lap">
+              <span class="replay-current">L{{ replayLap }}</span>
+            </div>
+          </div>
+
+          <aside class="timing-column">
+            <div class="timing-header">
+              <span>RUNNING ORDER</span>
+              <span>LAP {{ replayLap }}</span>
+            </div>
+            <div class="timing-row" *ngFor="let car of run.cars; let index = index">
+              <span class="timing-position">{{ trackPosition(car) | number:'2.0-0' }}</span>
+              <span class="timing-color" [style.background-color]="carColor(index)"></span>
+              <span class="timing-car"><strong>{{ car.name }}</strong><small>{{ currentLap(car).tire_compound }} · AGE {{ currentLap(car).tire_age_laps }}</small></span>
+              <span class="timing-time">
+                <strong>{{ currentLap(car).lap_time_seconds | number:'1.2-2' }}</strong>
+                <small *ngIf="currentLap(car).pit_stop">PIT</small>
+              </span>
+            </div>
+            <div class="winner-callout" *ngIf="run.cars[0] as winner">
+              <span class="winner-icon">✦</span>
+              <div><small>PROJECTED WINNER</small><strong>{{ winner.name }}</strong></div>
+              <span class="winner-time">{{ formatSeconds(winner.total_time_seconds) }}</span>
+            </div>
+            <p class="timing-footnote">Positions compare modeled elapsed time at each completed lap. Traffic and overtaking are not simulated.</p>
+          </aside>
+        </div>
+      </section>

@@ -1,0 +1,22 @@
+<section class="history-section" id="history">
+        <div class="history-heading">
+          <div>
+            <p class="section-kicker">ARCHIVE / LOCAL DATABASE</p>
+            <h2>Recent simulations</h2>
+          </div>
+          <button type="button" class="text-button" (click)="refresh.emit()">REFRESH <span>↻</span></button>
+        </div>
+        <div class="history-empty" *ngIf="history.length === 0">
+          <span>▤</span><p>Saved race replays will appear here.</p>
+        </div>
+        <div class="history-list" *ngIf="history.length > 0">
+          <button type="button" class="history-row" *ngFor="let item of history" (click)="raceSelected.emit(item.simulation_id)">
+            <span class="history-icon">◉</span>
+            <span class="history-name"><strong>{{ item.scenario_name }}</strong><small>Simulation #{{ item.simulation_id }} · {{ item.created_at | date:'MMM d, y · HH:mm' }}</small></span>
+            <span class="history-laps">{{ item.race_laps }} LAPS</span>
+            <span class="history-winner"><small>WINNER</small><strong>{{ item.winner_name }}</strong></span>
+            <span class="history-time">{{ formatSeconds(item.winner_time_seconds) }}</span>
+            <span class="history-open">↗</span>
+          </button>
+        </div>
+      </section>

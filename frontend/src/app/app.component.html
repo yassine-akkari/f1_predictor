@@ -1,0 +1,20 @@
+<div class="app-shell">
+  <f1-sidebar />
+  <main class="main-content" id="top">
+    <f1-topbar />
+    <div class="page-wrap">
+      <f1-page-intro [errorMessage]="errorMessage" (dismissError)="errorMessage = ''" />
+      <f1-strategy-workbench
+        (raceCreated)="onRaceCreated($event)"
+        (raceCleared)="race = null"
+        (errorChanged)="onErrorChanged($event)" />
+      <f1-race-replay [race]="race" />
+      <f1-historical-data />
+      <f1-saved-simulations
+        [history]="history"
+        (refresh)="loadHistory()"
+        (raceSelected)="loadRace($event)" />
+      <f1-page-footer />
+    </div>
+  </main>
+</div>

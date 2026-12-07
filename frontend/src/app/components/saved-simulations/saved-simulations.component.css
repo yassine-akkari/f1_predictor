@@ -1,0 +1,8 @@
+:host { display: block; }
+
+
+.history-section { margin-top: 28px; }
+.history-empty { min-height: 68px; border: 1px dashed #303339; border-radius: 4px; display: flex; align-items: center; justify-content: center; gap: 10px; color: #666d76; }
+.history-empty span { font-size: 15px; }
+.history-empty p { font-size: 9px; margin: 0; }
+.history-list { display: grid; gap: 6px; }

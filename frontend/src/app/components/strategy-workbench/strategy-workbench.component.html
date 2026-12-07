@@ -1,0 +1,190 @@
+<section class="workspace-grid" id="strategy">
+        <article class="panel setup-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="section-kicker">01 / CONFIGURE</p>
+              <h2>Race assumptions</h2>
+            </div>
+            <span class="panel-icon">⌘</span>
+          </div>
+
+          <form (ngSubmit)="optimize()" #strategyForm="ngForm">
+            <label class="field-label" for="scenarioName">Scenario name</label>
+            <input id="scenarioName" name="scenarioName" class="text-input" type="text"
+              [(ngModel)]="scenarioName" maxlength="80" required>
+
+            <div class="form-grid">
+              <div class="field">
+                <label class="field-label" for="raceLaps">Race distance <span>laps · min 10</span></label>
+                <input id="raceLaps" name="raceLaps" class="text-input" type="number"
+                  [(ngModel)]="raceLaps" min="10" max="100" required>
+              </div>
+              <div class="field">
+                <label class="field-label" for="baseLapSeconds">Baseline lap <span>sec</span></label>
+                <input id="baseLapSeconds" name="baseLapSeconds" class="text-input" type="number"
+                  [(ngModel)]="baseLapSeconds" min="50" max="180" step="0.1" required>
+              </div>
+              <div class="field">
+                <label class="field-label" for="pitLossSeconds">Pit lane loss <span>sec</span></label>
+                <input id="pitLossSeconds" name="pitLossSeconds" class="text-input" type="number"
+                  [(ngModel)]="pitLossSeconds" min="10" max="60" step="0.1" required>
+              </div>
+              <div class="field">
+                <label class="field-label" for="maxStops">Maximum stops</label>
+                <select id="maxStops" name="maxStops" class="text-input select-input" [(ngModel)]="maxStops">
+                  <option [ngValue]="1">1 stop</option>
+                  <option [ngValue]="2">2 stops</option>
+                  <option [ngValue]="3">3 stops</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-block">
+              <div class="label-row">
+                <label class="field-label" for="riskAversion">Risk aversion</label>
+                <span class="field-value">{{ riskAversion | number:'1.1-1' }}</span>
+              </div>
+              <input id="riskAversion" name="riskAversion" class="range-input" type="range"
+                [(ngModel)]="riskAversion" min="0" max="3" step="0.1">
+              <div class="range-labels"><span>LOWER RISK WEIGHT</span><span>HIGHER RISK WEIGHT</span></div>
+            </div>
+
+            <div class="field-block">
+              <div class="label-row">
+                <span class="field-label">Available dry compounds</span>
+                <span class="field-hint">Select 2 or more</span>
+              </div>
+              <div class="compound-options">
+                <label class="compound-option" *ngFor="let option of compoundOptions">
+                  <input type="checkbox" [name]="'compound-' + option.value" [(ngModel)]="option.selected">
+                  <span class="custom-check"></span>
+                  <span class="compound-dot" [style.background-color]="option.color"></span>
+                  <span>{{ option.label }}</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="section-divider"></div>
+            <div class="field-block event-block">
+              <div class="label-row">
+                <span class="field-label">Optional modeled events</span>
+                <span class="field-hint">Single lap each</span>
+              </div>
+              <div class="event-grid">
+                <label class="event-field" for="safetyCarLap">
+                  <span class="event-glyph sc-glyph">SC</span>
+                  <span class="event-name">Safety Car</span>
+                  <input id="safetyCarLap" name="safetyCarLap" type="number" placeholder="—"
+                    [(ngModel)]="safetyCarLap" min="1" [max]="raceLaps">
+                </label>
+                <label class="event-field" for="rainLap">
+                  <span class="event-glyph rain-glyph">☂</span>
+                  <span class="event-name">Rain lap</span>
+                  <input id="rainLap" name="rainLap" type="number" placeholder="—"
+                    [(ngModel)]="rainLap" min="1" [max]="raceLaps">
+                </label>
+              </div>
+              <p class="event-help">Events affect the race replay only; the optimizer remains a dry-race baseline.</p>
+            </div>
+
+            <button class="primary-button full-button" type="submit"
+              [disabled]="strategyForm.invalid || loadingStrategy || selectedCompounds.length < 2">
+              <span *ngIf="!loadingStrategy">OPTIMIZE STRATEGY <span class="button-arrow">↗</span></span>
+              <span class="button-loading" *ngIf="loadingStrategy"><span class="spinner"></span> CALCULATING PLANS</span>
+            </button>
+          </form>
+        </article>
+
+        <article class="panel strategy-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="section-kicker">02 / OPTIMIZE</p>
+              <h2>Strategy analysis</h2>
+            </div>
+            <span class="result-chip" *ngIf="strategy"><span class="status-dot"></span> {{ strategy.classification | uppercase }}</span>
+            <span class="result-chip muted-chip" *ngIf="!strategy">AWAITING INPUT</span>
+          </div>
+
+          <div class="empty-state" *ngIf="!strategy && !loadingStrategy">
+            <div class="empty-graphic">
+              <span class="empty-orbit orbit-one"></span>
+              <span class="empty-orbit orbit-two"></span>
+              <span class="empty-core">↗</span>
+            </div>
+            <h3>Ready when you are</h3>
+            <p>Set the race assumptions and run the optimizer to compare tire sequences and pit windows.</p>
+            <span class="empty-footnote">NO HISTORICAL DATA REQUIRED FOR THIS MODEL</span>
+          </div>
+
+          <div class="strategy-content" *ngIf="strategy as result">
+            <div class="stale-plan-note" *ngIf="!planMatchesInputs" role="status">
+              Assumptions changed. Run the optimizer again before simulating.
+            </div>
+            <div class="plan-summary" *ngIf="selectedPlan as plan">
+              <div class="summary-main">
+                <div class="summary-label"><span class="summary-star">✦</span> {{ plan === result.best ? 'RECOMMENDED PLAN' : 'SELECTED ALTERNATIVE' }}</div>
+                <div class="summary-time">{{ formatSeconds(plan.expected_total_seconds) }}<small> est. race time</small></div>
+                <div class="summary-meta">
+                  <span><i class="meta-dot"></i>{{ plan.pit_laps.length }} pit stop{{ plan.pit_laps.length === 1 ? '' : 's' }}</span>
+                  <span>± {{ plan.estimated_uncertainty_seconds | number:'1.1-1' }} sec modeled uncertainty</span>
+                </div>
+              </div>
+              <div class="risk-meter" [class.risk-high]="plan.modeled_risk === 'high'" [class.risk-moderate]="plan.modeled_risk === 'moderate'">
+                <span class="risk-label">MODELED RISK</span>
+                <strong>{{ plan.modeled_risk | uppercase }}</strong>
+                <span class="risk-score">{{ formatSeconds(plan.risk_adjusted_seconds) }} adjusted</span>
+              </div>
+            </div>
+
+            <div class="stint-block" *ngIf="selectedPlan as plan">
+              <div class="label-row">
+                <span class="field-label">Tire sequence</span>
+                <span class="field-hint">{{ raceLaps }} laps total</span>
+              </div>
+              <div class="stint-track" role="img" aria-label="Selected tire stint sequence">
+                <div class="stint-segment" *ngFor="let compound of plan.compounds; let index = index"
+                  [style.flex-grow]="plan.stint_lengths[index]" [style.background-color]="compoundColor(compound)"
+                  [attr.title]="compound + ' · ' + plan.stint_lengths[index] + ' laps'">
+                  <span>{{ compound }}</span><small>{{ plan.stint_lengths[index] }} L</small>
+                </div>
+              </div>
+              <div class="pit-marker-row">
+                <span>START</span>
+                <span *ngFor="let pitLap of plan.pit_laps">PIT · LAP {{ pitLap }}</span>
+                <span>FINISH</span>
+              </div>
+            </div>
+
+            <div class="alternatives-block" *ngIf="result.alternatives.length > 0">
+              <div class="label-row alternative-heading">
+                <span class="field-label">Alternative strategies</span>
+                <span class="field-hint">{{ result.evaluated_strategy_count }} retained plans ranked</span>
+              </div>
+              <button type="button" class="alternative-card" *ngFor="let alternative of result.alternatives; let index = index"
+                [class.selected]="alternative === selectedPlan" (click)="choosePlan(alternative)">
+                <span class="alternative-index">0{{ index + 2 }}</span>
+                <span class="alternative-tires">
+                  <i *ngFor="let compound of alternative.compounds" [style.background-color]="compoundColor(compound)"></i>
+                </span>
+                <span class="alternative-copy">
+                  <strong>{{ alternative.pit_laps.length }} stop{{ alternative.pit_laps.length === 1 ? '' : 's' }}</strong>
+                  <small>{{ alternative.pit_laps.length ? 'Pit on lap ' + alternative.pit_laps.join(', ') : 'No pit stop' }}</small>
+                </span>
+                <span class="alternative-time">{{ formatSeconds(alternative.expected_total_seconds) }}</span>
+                <span class="alternative-risk">{{ alternative.modeled_risk }}</span>
+              </button>
+            </div>
+
+            <div class="model-note">
+              <span class="model-note-icon">⌁</span>
+              <span>{{ result.model_description }}</span>
+            </div>
+
+            <button type="button" class="primary-button simulate-button" (click)="simulate()"
+              [disabled]="loadingRace || loadingStrategy || !selectedPlan || !planMatchesInputs">
+              <span *ngIf="!loadingRace">SIMULATE RACE <span class="button-arrow">↗</span></span>
+              <span class="button-loading" *ngIf="loadingRace"><span class="spinner"></span> RUNNING LAPS</span>
+            </button>
+          </div>
+        </article>
+      </section>

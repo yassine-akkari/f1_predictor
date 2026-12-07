@@ -1,0 +1,19 @@
+<section class="page-heading">
+        <div>
+          <p class="eyebrow"><span class="eyebrow-line"></span> RACE ENGINEERING SUITE</p>
+          <h1>Strategy <em>workbench</em></h1>
+          <p class="page-subtitle">Explore tire plans, compare modeled race outcomes, and replay each lap.</p>
+        </div>
+        <div class="heading-status">
+          <span class="status-pill"><span class="status-dot"></span> SIMULATION READY</span>
+          <span class="heading-code">BUILD 0.1.0 <span>·</span> LOCAL MODEL</span>
+        </div>
+      </section>
+<div class="notice" role="note">
+        <span class="notice-icon">i</span>
+        <p><strong>Keep the evidence labels clear.</strong> Strategy and race replay use illustrative assumptions. Historical records are shown in the data section with their provider and provenance.</p>
+      </div>
+<div class="error-banner" *ngIf="errorMessage" role="alert">
+        <span>!</span><p>{{ errorMessage }}</p>
+        <button type="button" class="icon-button" (click)="dismissError.emit()" aria-label="Dismiss error">×</button>
+      </div>

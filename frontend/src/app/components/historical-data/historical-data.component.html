@@ -1,0 +1,151 @@
+<section class="data-section" id="data">
+        <div class="history-heading data-heading">
+          <div>
+            <p class="section-kicker">04 / HISTORICAL SOURCES</p>
+            <h2>Bring race data into the workspace</h2>
+            <p class="data-intro">Historical measurements and the strategy model stay distinct. Imported records keep their source labels and are not used as simulated tire coefficients.</p>
+          </div>
+          <button type="button" class="text-button" (click)="loadDataSources(); loadHistoricalRaces(); loadProviderSessions()">REFRESH <span>↻</span></button>
+        </div>
+
+        <div class="source-grid" *ngIf="dataSources as catalog">
+          <article class="source-card" *ngFor="let source of catalog.sources">
+            <div class="source-card-top">
+              <div><span class="source-mark">{{ source.key === 'fastf1' ? 'F' : source.key === 'openf1' ? 'O' : 'R' }}</span><strong>{{ source.name }}</strong></div>
+              <a [href]="source.reference" target="_blank" rel="noopener noreferrer" aria-label="Open source documentation">↗</a>
+            </div>
+            <p>{{ source.description }}</p>
+            <small>{{ source.classification }} · {{ source.authentication }}</small>
+            <div class="source-import-state" *ngIf="catalog.imports[source.key] as imported">
+              <span class="status-dot"></span>
+              {{ imported.row_count | number }} rows imported
+              <span *ngIf="imported.earliest_year && imported.latest_year">· {{ imported.earliest_year }}–{{ imported.latest_year }}</span>
+            </div>
+            <div class="source-import-state source-not-imported" *ngIf="!catalog.imports[source.key]">No records imported yet</div>
+          </article>
+        </div>
+
+        <div class="data-tools-grid">
+          <article class="panel data-tool-card">
+            <div class="panel-heading">
+              <div><p class="section-kicker">RACEDATA / LOCAL ARCHIVE</p><h3>Import the supplied ZIP</h3></div>
+              <span class="panel-icon">▤</span>
+            </div>
+            <p class="data-tool-copy">Imports circuits, constructors, drivers, races, results, lap times, and pit stops from RaceData or a compatible Ergast/Jolpica archive. CSV files are read directly from the ZIP.</p>
+            <label class="file-picker" for="archiveFile">
+              <span>Choose ZIP archive</span>
+              <small>{{ selectedArchiveFile?.name || 'No file selected · max 32 MB' }}</small>
+            </label>
+            <input id="archiveFile" class="visually-hidden" type="file" accept=".zip,application/zip" (change)="onArchiveFileChange($event)">
+            <button type="button" class="primary-button full-button data-action" [disabled]="!selectedArchiveFile || importingArchive" (click)="importArchive()">
+              <span *ngIf="!importingArchive">IMPORT HISTORICAL DATA <span class="button-arrow">↗</span></span>
+              <span class="button-loading" *ngIf="importingArchive"><span class="spinner"></span> READING CSV TABLES</span>
+            </button>
+            <div class="import-result" *ngIf="archiveImportResult as result" role="status">
+              <strong>{{ result.row_count | number }} rows imported</strong>
+              <span>Coverage {{ result.earliest_year }}–{{ result.latest_year }} · results, lap times, pit stops and reference tables</span>
+            </div>
+          </article>
+
+          <article class="panel data-tool-card">
+            <div class="panel-heading">
+              <div><p class="section-kicker">OPENF1 / HISTORICAL API</p><h3>Fetch an OpenF1 session</h3></div>
+              <span class="panel-icon">◉</span>
+            </div>
+            <p class="data-tool-copy">Historical timing is public from 2023 onward. This fetch uses the public API and observes its request limit.</p>
+            <div class="provider-controls">
+              <label class="field-label" for="openF1Year">Season</label>
+              <input id="openF1Year" class="text-input" type="number" min="2023" [max]="2026" [(ngModel)]="openF1Year">
+              <button type="button" class="secondary-button" [disabled]="loadingOpenF1" (click)="loadOpenF1Sessions()">{{ loadingOpenF1 ? 'LOADING…' : 'LOAD SESSIONS' }}</button>
+            </div>
+            <label class="field-label provider-label" for="openF1Session">Session</label>
+            <select id="openF1Session" class="text-input select-input" [(ngModel)]="selectedOpenF1SessionKey">
+              <option [ngValue]="null">Choose a session</option>
+              <option *ngFor="let session of openF1Sessions" [ngValue]="session.session_key">{{ session.meeting_name || ((session.country_name || 'F1') + ' · ' + (session.circuit_short_name || 'circuit')) }} · {{ session.session_name }} · {{ session.year }}</option>
+            </select>
+            <button type="button" class="primary-button full-button data-action" [disabled]="selectedOpenF1SessionKey === null || loadingOpenF1" (click)="importOpenF1Session()">IMPORT SESSION LAPS <span class="button-arrow">↗</span></button>
+          </article>
+
+          <article class="panel data-tool-card">
+            <div class="panel-heading">
+              <div><p class="section-kicker">FASTF1 / SESSION DATA</p><h3>Load a FastF1 session</h3></div>
+              <span class="panel-icon">⌁</span>
+            </div>
+            <p class="data-tool-copy">Loads measured laps, positions, compounds, and tire age. Recent sessions may need F1TV access configured on the API host through FastF1.</p>
+            <div class="provider-controls">
+              <label class="field-label" for="fastF1Year">Season</label>
+              <input id="fastF1Year" class="text-input" type="number" min="2018" [max]="2026" [(ngModel)]="fastF1Year">
+              <button type="button" class="secondary-button" [disabled]="loadingFastF1" (click)="loadFastF1Schedule()">{{ loadingFastF1 ? 'LOADING…' : 'LOAD SCHEDULE' }}</button>
+            </div>
+            <label class="field-label provider-label" for="fastF1Event">Event</label>
+            <select id="fastF1Event" class="text-input select-input" [ngModel]="fastF1Round" (ngModelChange)="selectFastF1Round($event)">
+              <option *ngFor="let event of fastF1Events" [ngValue]="event.round">{{ event.event_name }} · {{ event.country }}</option>
+            </select>
+            <label class="field-label provider-label" for="fastF1Session">Session</label>
+            <select id="fastF1Session" class="text-input select-input" [(ngModel)]="fastF1Session">
+              <option *ngFor="let session of selectedFastF1Event?.sessions" [value]="session.identifier">{{ session.name }}</option>
+            </select>
+            <button type="button" class="primary-button full-button data-action" [disabled]="!fastF1Events.length || loadingFastF1" (click)="importFastF1Session()">IMPORT SESSION LAPS <span class="button-arrow">↗</span></button>
+          </article>
+        </div>
+
+        <div class="data-message" *ngIf="dataMessage" role="status">{{ dataMessage }}</div>
+
+        <section class="historical-browser" *ngIf="historicalRaces.length > 0">
+          <div class="history-heading">
+            <div><p class="section-kicker">RACEDATA / {{ historicalYearFilter ? historicalYearFilter : 'LATEST' }} · {{ historicalRaces.length }} RACES</p><h3>Historical race archive</h3></div>
+            <div class="archive-filter">
+              <label class="field-label" for="historicalYear">Season</label>
+              <input id="historicalYear" class="text-input" type="number" min="1950" max="2026" placeholder="Latest" [(ngModel)]="historicalYearFilter">
+              <button type="button" class="secondary-button" (click)="loadHistoricalRaces()">FILTER</button>
+            </div>
+          </div>
+          <div class="history-list">
+            <button type="button" class="history-row historical-row" *ngFor="let item of historicalRaces" (click)="loadHistoricalRace(item.race_id)">
+              <span class="history-icon">◉</span>
+              <span class="history-name"><strong>{{ item.year }} · {{ item.name }}</strong><small>{{ item.date || 'Date unavailable' }} · {{ item.country || 'Circuit details unavailable' }}</small></span>
+              <span class="history-laps">{{ item.result_count }} RESULTS</span>
+              <span class="history-winner"><small>LAP RECORDS</small><strong>{{ item.lap_count | number }}</strong></span>
+              <span class="history-open">↗</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="historical-detail panel" *ngIf="historicalRaceDetail as detail">
+          <div class="panel-heading">
+            <div><p class="section-kicker">{{ detail.classification | uppercase }} · {{ detail.source }}</p><h3>{{ detail.race.year }} {{ detail.race.name }}</h3><p class="detail-subtitle">{{ detail.race.circuit }}<span *ngIf="detail.race.country"> · {{ detail.race.country }}</span> · {{ detail.race.date }}</p></div>
+            <a [href]="detail.source_reference" target="_blank" rel="noopener noreferrer" class="text-button">SOURCE ↗</a>
+          </div>
+          <div class="results-table-wrap">
+            <table class="results-table">
+              <thead><tr><th>POS</th><th>DRIVER</th><th>TEAM</th><th>GRID</th><th>LAPS</th><th>POINTS</th><th>FASTEST LAP</th></tr></thead>
+              <tbody><tr *ngFor="let result of detail.results"><td>{{ result.position }}</td><td><strong>{{ result.driver }}</strong><small>{{ result.driver_code }}</small></td><td>{{ result.constructor }}</td><td>{{ result.grid ?? '—' }}</td><td>{{ result.laps }}</td><td>{{ result.points }}</td><td>{{ result.fastest_lap_time || '—' }}</td></tr></tbody>
+            </table>
+          </div>
+          <div class="detail-data-note">{{ detail.lap_times.length | number }} historical lap-time rows · {{ detail.pit_stops.length }} pit stops. Lap times are recorded measurements; tire compounds are not included in this archive source.</div>
+        </section>
+
+        <section class="provider-session-list" *ngIf="providerSessions.length > 0">
+          <div class="history-heading"><div><p class="section-kicker">FASTF1 / OPENF1</p><h3>Imported measured sessions</h3></div></div>
+          <div class="provider-session-grid">
+            <button type="button" class="provider-session-card" *ngFor="let session of providerSessions" (click)="loadProviderSession(session.id)">
+              <span class="session-provider">{{ session.provider | uppercase }} · {{ session.classification | uppercase }}</span>
+              <strong>{{ session.year }} {{ session.meeting_name }}</strong>
+              <span>{{ session.session_name }} · {{ session.lap_count | number }} laps</span>
+            </button>
+          </div>
+          <section class="provider-session-detail panel" *ngIf="providerSessionDetail as providerDetail">
+            <div class="panel-heading">
+              <div><p class="section-kicker">{{ providerDetail.provider | uppercase }} · {{ providerDetail.classification | uppercase }}</p><h3>{{ providerDetail.year }} {{ providerDetail.meeting_name }} · {{ providerDetail.session_name }}</h3></div>
+              <span class="history-laps">{{ providerDetail.lap_count | number }} LAPS</span>
+            </div>
+            <div class="results-table-wrap">
+              <table class="results-table provider-lap-table">
+                <thead><tr><th>LAP</th><th>DRIVER</th><th>TIME</th><th>POS</th><th>COMPOUND</th><th>TYRE AGE</th><th>OUT LAP</th></tr></thead>
+                <tbody><tr *ngFor="let lap of providerDetail.laps | slice:0:60"><td>{{ lap.lap_number }}</td><td><strong>{{ lap.driver_name || lap.driver_code || lap.driver_number }}</strong></td><td>{{ lap.lap_time_seconds | number:'1.3-3' }}s</td><td>{{ lap.position ?? '—' }}</td><td>{{ lap.compound || '—' }}</td><td>{{ lap.tyre_age ?? '—' }}</td><td>{{ lap.is_pit_out_lap ? 'YES' : '—' }}</td></tr></tbody>
+              </table>
+            </div>
+            <div class="detail-data-note">Showing up to 60 imported laps. Records are from {{ providerDetail.provider | uppercase }} and retain measured historical classification.</div>
+          </section>
+        </section>
+      </section>
