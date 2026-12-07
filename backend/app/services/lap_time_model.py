@@ -24,7 +24,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import (
-    HistoricalDriver,
     HistoricalLap,
     HistoricalPitStop,
     HistoricalRace,
@@ -32,12 +31,10 @@ from app.models import (
     ProviderSession,
 )
 
-MODEL_VERSION = "next-lap-catboost-1"
+MODEL_VERSION = "next-lap-catboost-3-residual-rolling-cv"
 FEATURE_COLUMNS = [
     "year",
-    "meeting_name",
     "session_name",
-    "driver_code",
     "lap_number",
     "position",
     "compound",
@@ -45,12 +42,14 @@ FEATURE_COLUMNS = [
     "previous_lap_time_seconds",
     "previous_3_lap_mean_seconds",
 ]
-CATEGORICAL_COLUMNS = ["meeting_name", "session_name", "driver_code", "compound"]
+CATEGORICAL_COLUMNS = ["session_name", "compound"]
 MIN_TRAINING_ROWS = 1_000
 MAX_TRAINING_EXAMPLES = 600_000
 MIN_LAP_SECONDS = 50.0
 MAX_LAP_SECONDS = 200.0
-MIN_TRAINING_YEAR = 2000
+MIN_TRAINING_YEAR = 2018
+MAX_ITERATIONS = 900
+EARLY_STOPPING_ROUNDS = 60
 
 _lock = threading.RLock()
 _model = None
@@ -144,11 +143,41 @@ def get_model_status() -> dict[str, Any]:
             path_error = str(error)
         requested = _requested_device()
         gpu_ready = _gpu_available()
-        trained = path_exists and _metadata is not None
+        current_artifact = (
+            path_exists
+            and _metadata is not None
+            and _metadata.get("model_version") == MODEL_VERSION
+        )
+        beats_baseline = bool((_metadata or {}).get("beats_baseline", False))
+        trained = current_artifact and beats_baseline
         if path_error:
             message = path_error
         elif trained:
-            message = "Model is trained and ready for next-lap predictions."
+            message = (
+                f"Passed rolling CV ({', '.join(map(str, (_metadata or {}).get('rolling_cv_years', [])))}): "
+                f"{(_metadata or {}).get('rolling_cv_mae_seconds'):.3f}s vs "
+                f"{(_metadata or {}).get('rolling_cv_baseline_name')} "
+                f"{(_metadata or {}).get('rolling_cv_baseline_mae_seconds'):.3f}s; "
+                f"final {(_metadata or {}).get('holdout_year')} holdout: "
+                f"{(_metadata or {}).get('validation_mae_seconds'):.3f}s vs "
+                f"{(_metadata or {}).get('baseline_name')} "
+                f"{(_metadata or {}).get('baseline_mae_seconds'):.3f}s; "
+                f"iteration count {(_metadata or {}).get('iteration_count')}, "
+                f"generalization gap {(_metadata or {}).get('generalization_gap_seconds'):.3f}s."
+            )
+        elif current_artifact and not beats_baseline:
+            message = (
+                "Validation gate failed; predictions are disabled. Rolling CV: "
+                f"{(_metadata or {}).get('rolling_cv_mae_seconds', float('nan')):.3f}s vs best baseline "
+                f"{(_metadata or {}).get('rolling_cv_baseline_mae_seconds', float('nan')):.3f}s; "
+                f"{(_metadata or {}).get('holdout_year')} holdout: "
+                f"{(_metadata or {}).get('validation_mae_seconds', float('nan')):.3f}s vs best baseline "
+                f"{(_metadata or {}).get('baseline_mae_seconds', float('nan')):.3f}s; "
+                f"generalization gap "
+                f"{(_metadata or {}).get('generalization_gap_seconds', float('nan')):.3f}s."
+            )
+        elif path_exists and _metadata is not None and _metadata.get("model_version") != MODEL_VERSION:
+            message = "The saved model uses an older feature set. Retrain it before requesting predictions."
         elif requested == "GPU" and not gpu_ready:
             message = "GPU training is configured, but CatBoost cannot access a CUDA GPU."
         elif not path_exists:
@@ -166,8 +195,29 @@ def get_model_status() -> dict[str, Any]:
             "archive_races": (_metadata or {}).get("archive_races", 0),
             "trained_at": (_metadata or {}).get("trained_at"),
             "validation_mae_seconds": (_metadata or {}).get("validation_mae_seconds"),
+            "training_mae_seconds": (_metadata or {}).get("training_mae_seconds"),
+            "baseline_mae_seconds": (_metadata or {}).get("baseline_mae_seconds"),
+            "baseline_name": (_metadata or {}).get("baseline_name"),
+            "previous_lap_baseline_mae_seconds": (_metadata or {}).get("previous_lap_baseline_mae_seconds"),
+            "rolling_three_lap_baseline_mae_seconds": (_metadata or {}).get("rolling_three_lap_baseline_mae_seconds"),
+            "rolling_cv_mae_seconds": (_metadata or {}).get("rolling_cv_mae_seconds"),
+            "rolling_cv_baseline_mae_seconds": (_metadata or {}).get("rolling_cv_baseline_mae_seconds"),
+            "rolling_cv_baseline_name": (_metadata or {}).get("rolling_cv_baseline_name"),
+            "rolling_cv_previous_lap_baseline_mae_seconds": (_metadata or {}).get("rolling_cv_previous_lap_baseline_mae_seconds"),
+            "rolling_cv_rolling_three_lap_baseline_mae_seconds": (_metadata or {}).get("rolling_cv_rolling_three_lap_baseline_mae_seconds"),
+            "rolling_cv_improvement_over_baseline_percent": (_metadata or {}).get("rolling_cv_improvement_over_baseline_percent"),
+            "rolling_cv_years": (_metadata or {}).get("rolling_cv_years", []),
+            "fold_metrics": (_metadata or {}).get("fold_metrics", []),
+            "iteration_count": (_metadata or {}).get("iteration_count"),
+            "cv_beats_baseline": (_metadata or {}).get("cv_beats_baseline", False),
+            "holdout_beats_baseline": (_metadata or {}).get("holdout_beats_baseline", False),
+            "beats_baseline": beats_baseline,
+            "improvement_over_baseline_percent": (_metadata or {}).get("improvement_over_baseline_percent"),
+            "generalization_gap_seconds": (_metadata or {}).get("generalization_gap_seconds"),
+            "validation_policy": (_metadata or {}).get("validation_policy"),
             "model_version": (_metadata or {}).get("model_version", MODEL_VERSION),
             "holdout_year": (_metadata or {}).get("holdout_year"),
+            "identity_features_excluded": True,
         }
         return status
 
@@ -196,9 +246,7 @@ def _make_features(source: Mapping[str, Any], recent_times: deque[float]) -> dic
     previous_lap = _valid_lap_time(source.get("lap_time_seconds"))
     return {
         "year": int(source.get("year") or 0),
-        "meeting_name": str(source.get("meeting_name") or "Unknown meeting"),
         "session_name": str(source.get("session_name") or "Race"),
-        "driver_code": str(source.get("driver_code") or "Unknown"),
         "lap_number": int(source.get("lap_number") or 0),
         "position": float(source.get("position")) if source.get("position") is not None else np.nan,
         "compound": str(source.get("compound") or "UNKNOWN").upper(),
@@ -239,11 +287,8 @@ def _collect_examples(
             HistoricalLap.position,
             HistoricalLap.milliseconds,
             HistoricalRace.year,
-            HistoricalRace.name,
-            HistoricalDriver.code,
         )
         .join(HistoricalRace, HistoricalRace.race_id == HistoricalLap.race_id)
-        .outerjoin(HistoricalDriver, HistoricalDriver.driver_id == HistoricalLap.driver_id)
         .where(HistoricalRace.year >= MIN_TRAINING_YEAR)
         .order_by(HistoricalLap.race_id, HistoricalLap.driver_id, HistoricalLap.lap_number)
         .execution_options(yield_per=25_000)
@@ -279,9 +324,7 @@ def _collect_examples(
 
         previous = {
             "year": int(row.year),
-            "meeting_name": str(row.name or "Unknown meeting"),
             "session_name": "Race",
-            "driver_code": str(row.code or f"driver-{row.driver_id}"),
             "lap_number": lap_number,
             "position": row.position,
             "compound": "UNKNOWN",
@@ -294,11 +337,9 @@ def _collect_examples(
         select(
             ProviderSession.id.label("session_id"),
             ProviderSession.year,
-            ProviderSession.meeting_name,
             ProviderSession.session_name,
             ProviderSession.provider,
             ProviderLap.driver_number,
-            ProviderLap.driver_code,
             ProviderLap.lap_number,
             ProviderLap.lap_time_seconds,
             ProviderLap.position,
@@ -353,9 +394,7 @@ def _collect_examples(
 
         previous = {
             "year": int(row.year),
-            "meeting_name": str(row.meeting_name or "Unknown meeting"),
             "session_name": str(row.session_name or "Session"),
-            "driver_code": str(row.driver_code or row.driver_number or "Unknown"),
             "lap_number": lap_number,
             "position": row.position,
             "compound": str(row.compound or "UNKNOWN"),
@@ -394,8 +433,36 @@ def _resolve_training_device() -> str:
     return "CPU"
 
 
+def _new_model(CatBoostRegressor, device: str, iterations: int):
+    parameters: dict[str, Any] = {
+        "iterations": iterations,
+        "depth": 8,
+        "learning_rate": 0.055,
+        "loss_function": "MAE",
+        "eval_metric": "MAE",
+        "l2_leaf_reg": 6.0,
+        "random_seed": 42,
+        "task_type": device,
+        "allow_writing_files": False,
+        "verbose": False,
+    }
+    if device == "GPU":
+        parameters.update(devices="0", gpu_ram_part=0.72)
+    return CatBoostRegressor(**parameters)
+
+
+def _mae(actual: np.ndarray, predicted: np.ndarray) -> float:
+    return float(np.mean(np.abs(predicted - actual)))
+
+
+def _predict_absolute_lap_times(model, frame) -> np.ndarray:
+    previous_times = frame["previous_lap_time_seconds"].to_numpy(dtype=np.float64)
+    residual_predictions = np.asarray(model.predict(frame), dtype=np.float64)
+    return previous_times + residual_predictions
+
+
 def train_model(db: Session) -> dict[str, Any]:
-    """Fit the model using prior-lap data and a latest-season holdout."""
+    """Select iterations on rolling seasons, then evaluate the newest season once."""
     global _model, _metadata
     with _lock:
         examples, targets, archive_races, provider_sessions = _collect_examples(db)
@@ -406,48 +473,113 @@ def train_model(db: Session) -> dict[str, Any]:
             )
 
         years = np.asarray([int(row["year"]) for row in examples], dtype=np.int32)
-        holdout_year = int(years.max())
-        train_mask = years < holdout_year
-        valid_mask = years == holdout_year
-        training_rows = int(train_mask.sum())
-        validation_rows = int(valid_mask.sum())
+        available_years = sorted(int(year) for year in np.unique(years))
+        if len(available_years) < 4:
+            raise ModelServiceError(
+                "Training needs at least four modern seasons: three rolling validation seasons "
+                "plus a final holdout season. Import more data from 2018 onward."
+            )
+        holdout_year = available_years[-1]
+        rolling_cv_years = available_years[-4:-1]
+        final_train_mask = years < holdout_year
+        final_valid_mask = years == holdout_year
+        training_rows = int(final_train_mask.sum())
+        validation_rows = int(final_valid_mask.sum())
         if training_rows < MIN_TRAINING_ROWS or validation_rows < 100:
             raise ModelServiceError(
-                "A season-based holdout needs at least 1,000 training laps from earlier years "
-                "and 100 validation laps in the latest year. Import more seasons."
+                "The newest season needs at least 100 holdout laps and earlier seasons need "
+                "at least 1,000 training laps. Import more data before training."
             )
 
         device = _resolve_training_device()
         CatBoostRegressor = _catboost_regressor()
         frame = _prepare_frame(examples)
-        targets_array = np.asarray(targets, dtype=np.float32)
-        model_parameters: dict[str, Any] = {
-            "iterations": 900,
-            "depth": 8,
-            "learning_rate": 0.055,
-            "loss_function": "MAE",
-            "eval_metric": "MAE",
-            "l2_leaf_reg": 6.0,
-            "random_seed": 42,
-            "task_type": device,
-            "allow_writing_files": False,
-            "verbose": False,
-        }
-        if device == "GPU":
-            model_parameters.update(devices="0", gpu_ram_part=0.72)
-        model = CatBoostRegressor(**model_parameters)
+        lap_targets = np.asarray(targets, dtype=np.float32)
+        previous_times = frame["previous_lap_time_seconds"].to_numpy(dtype=np.float32)
+        residual_targets = lap_targets - previous_times
+        all_previous_times = previous_times.astype(np.float64)
+        rolling_means = frame["previous_3_lap_mean_seconds"].to_numpy(dtype=np.float64)
+
+        fold_metrics: list[dict[str, Any]] = []
+        fold_iterations: list[int] = []
         try:
-            model.fit(
-                frame.loc[train_mask],
-                targets_array[train_mask],
+            for fold_year in rolling_cv_years:
+                fold_train_mask = years < fold_year
+                fold_valid_mask = years == fold_year
+                fold_training_rows = int(fold_train_mask.sum())
+                fold_validation_rows = int(fold_valid_mask.sum())
+                if fold_training_rows < MIN_TRAINING_ROWS or fold_validation_rows < 100:
+                    raise ModelServiceError(
+                        f"The {fold_year} rolling fold needs at least 1,000 earlier training laps "
+                        "and 100 validation laps. Import more modern seasons."
+                    )
+
+                fold_model = _new_model(CatBoostRegressor, device, MAX_ITERATIONS)
+                fold_model.fit(
+                    frame.loc[fold_train_mask],
+                    residual_targets[fold_train_mask],
+                    cat_features=CATEGORICAL_COLUMNS,
+                    eval_set=(frame.loc[fold_valid_mask], residual_targets[fold_valid_mask]),
+                    early_stopping_rounds=EARLY_STOPPING_ROUNDS,
+                    verbose=False,
+                )
+                best_iteration = fold_model.get_best_iteration()
+                if best_iteration is None or int(best_iteration) < 0:
+                    selected_iterations = int(getattr(fold_model, "tree_count_", MAX_ITERATIONS))
+                else:
+                    selected_iterations = int(best_iteration) + 1
+                selected_iterations = max(1, min(selected_iterations, MAX_ITERATIONS))
+                fold_iterations.append(selected_iterations)
+
+                fold_actual = lap_targets[fold_valid_mask].astype(np.float64)
+                fold_previous = all_previous_times[fold_valid_mask]
+                fold_predictions = _predict_absolute_lap_times(
+                    fold_model, frame.loc[fold_valid_mask]
+                )
+                fold_model_mae = _mae(fold_actual, fold_predictions)
+                fold_previous_mae = _mae(fold_actual, fold_previous)
+                fold_rolling_mae = _mae(fold_actual, rolling_means[fold_valid_mask])
+                if fold_previous_mae <= fold_rolling_mae:
+                    fold_baseline_mae = fold_previous_mae
+                    fold_baseline_name = "previous-lap"
+                else:
+                    fold_baseline_mae = fold_rolling_mae
+                    fold_baseline_name = "rolling-three-lap-mean"
+                fold_metrics.append(
+                    {
+                        "year": fold_year,
+                        "training_rows": fold_training_rows,
+                        "validation_rows": fold_validation_rows,
+                        "selected_iterations": selected_iterations,
+                        "model_mae_seconds": round(fold_model_mae, 4),
+                        "previous_lap_baseline_mae_seconds": round(fold_previous_mae, 4),
+                        "rolling_three_lap_baseline_mae_seconds": round(fold_rolling_mae, 4),
+                        "best_baseline_mae_seconds": round(fold_baseline_mae, 4),
+                        "best_baseline_name": fold_baseline_name,
+                        "beats_baseline": fold_model_mae < fold_baseline_mae,
+                    }
+                )
+                del fold_model
+
+            iteration_count = max(1, int(round(float(np.median(fold_iterations)))))
+            final_model = _new_model(CatBoostRegressor, device, iteration_count)
+            # No eval_set and no early stopping here: the latest season stays untouched
+            # until the final model has a fixed iteration count.
+            final_model.fit(
+                frame.loc[final_train_mask],
+                residual_targets[final_train_mask],
                 cat_features=CATEGORICAL_COLUMNS,
-                eval_set=(frame.loc[valid_mask], targets_array[valid_mask]),
-                early_stopping_rounds=60,
                 verbose=False,
             )
-            predictions = np.asarray(model.predict(frame.loc[valid_mask]), dtype=np.float64)
+            final_valid_frame = frame.loc[final_valid_mask]
+            final_predictions = _predict_absolute_lap_times(final_model, final_valid_frame)
+            training_predictions = _predict_absolute_lap_times(
+                final_model, frame.loc[final_train_mask]
+            )
+        except ModelServiceError:
+            raise
         except Exception as error:
-            _logger.exception("CatBoost %s training failed", device)
+            _logger.exception("CatBoost %s rolling training failed", device)
             if device == "GPU":
                 raise ModelServiceError(
                     "CatBoost GPU training failed. Confirm the NVIDIA GPU driver and CUDA-compatible "
@@ -455,9 +587,44 @@ def train_model(db: Session) -> dict[str, Any]:
                 ) from error
             raise ModelServiceError("CatBoost CPU training failed. Check the API logs and retry.") from error
 
-        absolute_errors = np.abs(predictions - targets_array[valid_mask])
-        mae = float(np.mean(absolute_errors))
-        p90_error = float(np.quantile(absolute_errors, 0.90))
+        final_actual = lap_targets[final_valid_mask].astype(np.float64)
+        final_mae = _mae(final_actual, final_predictions)
+        training_mae = _mae(
+            lap_targets[final_train_mask].astype(np.float64), training_predictions
+        )
+        final_previous_mae = _mae(final_actual, all_previous_times[final_valid_mask])
+        final_rolling_mae = _mae(final_actual, rolling_means[final_valid_mask])
+        if final_previous_mae <= final_rolling_mae:
+            baseline_mae = final_previous_mae
+            baseline_name = "previous-lap"
+        else:
+            baseline_mae = final_rolling_mae
+            baseline_name = "rolling-three-lap-mean"
+
+        rolling_cv_mae = float(np.mean([fold["model_mae_seconds"] for fold in fold_metrics]))
+        rolling_cv_previous_mae = float(
+            np.mean([fold["previous_lap_baseline_mae_seconds"] for fold in fold_metrics])
+        )
+        rolling_cv_rolling_mae = float(
+            np.mean([fold["rolling_three_lap_baseline_mae_seconds"] for fold in fold_metrics])
+        )
+        if rolling_cv_previous_mae <= rolling_cv_rolling_mae:
+            rolling_cv_baseline_mae = rolling_cv_previous_mae
+            rolling_cv_baseline_name = "previous-lap"
+        else:
+            rolling_cv_baseline_mae = rolling_cv_rolling_mae
+            rolling_cv_baseline_name = "rolling-three-lap-mean"
+
+        cv_beats_baseline = rolling_cv_mae < rolling_cv_baseline_mae
+        holdout_beats_baseline = final_mae < baseline_mae
+        beats_baseline = cv_beats_baseline and holdout_beats_baseline
+        improvement = (baseline_mae - final_mae) / baseline_mae * 100 if baseline_mae else 0.0
+        cv_improvement = (
+            (rolling_cv_baseline_mae - rolling_cv_mae) / rolling_cv_baseline_mae * 100
+            if rolling_cv_baseline_mae
+            else 0.0
+        )
+        p90_error = float(np.quantile(np.abs(final_predictions - final_actual), 0.90))
         metadata = {
             "model_version": MODEL_VERSION,
             "device": device,
@@ -477,8 +644,33 @@ def train_model(db: Session) -> dict[str, Any]:
             "year_min": int(years.min()),
             "year_max": int(years.max()),
             "holdout_year": holdout_year,
-            "validation_mae_seconds": round(mae, 4),
+            "rolling_cv_years": rolling_cv_years,
+            "fold_metrics": fold_metrics,
+            "iteration_count": iteration_count,
+            "rolling_cv_mae_seconds": round(rolling_cv_mae, 4),
+            "rolling_cv_previous_lap_baseline_mae_seconds": round(rolling_cv_previous_mae, 4),
+            "rolling_cv_rolling_three_lap_baseline_mae_seconds": round(rolling_cv_rolling_mae, 4),
+            "rolling_cv_baseline_mae_seconds": round(rolling_cv_baseline_mae, 4),
+            "rolling_cv_baseline_name": rolling_cv_baseline_name,
+            "rolling_cv_improvement_over_baseline_percent": round(cv_improvement, 2),
+            "cv_beats_baseline": cv_beats_baseline,
+            "validation_mae_seconds": round(final_mae, 4),
+            "training_mae_seconds": round(training_mae, 4),
+            "previous_lap_baseline_mae_seconds": round(final_previous_mae, 4),
+            "rolling_three_lap_baseline_mae_seconds": round(final_rolling_mae, 4),
+            "baseline_mae_seconds": round(baseline_mae, 4),
+            "baseline_name": baseline_name,
+            "holdout_beats_baseline": holdout_beats_baseline,
+            "beats_baseline": beats_baseline,
+            "improvement_over_baseline_percent": round(improvement, 2),
+            "generalization_gap_seconds": round(final_mae - training_mae, 4),
             "validation_p90_absolute_error_seconds": round(p90_error, 4),
+            "validation_policy": (
+                "Modern-era rows from 2018 onward; the three seasons preceding the newest available "
+                "season select iterations with whole-season rolling-origin folds. The newest season "
+                "is evaluated once after final fitting; driver and event identifiers are excluded."
+            ),
+            "identity_features_excluded": True,
             "trained_at": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -487,7 +679,7 @@ def train_model(db: Session) -> dict[str, Any]:
         temp_model_path = path.with_name(path.stem + ".tmp" + path.suffix)
         temp_metadata_path = _metadata_path().with_name(_metadata_path().stem + ".tmp.json")
         try:
-            model.save_model(str(temp_model_path), format="cbm")
+            final_model.save_model(str(temp_model_path), format="cbm")
             temp_metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
             temp_model_path.replace(path)
             temp_metadata_path.replace(_metadata_path())
@@ -497,7 +689,7 @@ def train_model(db: Session) -> dict[str, Any]:
             temp_metadata_path.unlink(missing_ok=True)
             raise ModelServiceError("Could not save the trained model. Check backend artifact-folder permissions.") from error
 
-        _model = model
+        _model = final_model if beats_baseline else None
         _metadata = metadata
         return get_model_status()
 
@@ -505,11 +697,25 @@ def train_model(db: Session) -> dict[str, Any]:
 def _load_model():
     global _model, _metadata
     if _model is not None:
+        if _metadata is None or _metadata.get("model_version") != MODEL_VERSION:
+            raise ModelServiceError("The cached model uses an older feature set. Retrain the model first.")
+        if not _metadata.get("beats_baseline", False):
+            raise ModelServiceError(
+                "The model did not beat both the rolling-season and final-holdout baselines; "
+                "predictions are disabled."
+            )
         return _model
     path = _model_path()
     metadata = _read_metadata()
     if not path.is_file() or metadata is None:
         raise ModelServiceError("No trained next-lap model is available. Train the model first.")
+    if metadata.get("model_version") != MODEL_VERSION:
+        raise ModelServiceError("The saved model uses an older feature set. Retrain the model first.")
+    if not metadata.get("beats_baseline", False):
+        raise ModelServiceError(
+            "The model did not beat both the rolling-season and final-holdout baselines; "
+            "predictions are disabled."
+        )
     CatBoostRegressor = _catboost_regressor()
     model = CatBoostRegressor()
     try:
@@ -528,9 +734,7 @@ def predict_next_lap(features: Mapping[str, Any]) -> dict[str, Any]:
     try:
         row = {
             "year": int(features.get("year") or 0),
-            "meeting_name": str(features.get("meeting_name") or "Unknown meeting"),
             "session_name": str(features.get("session_name") or "Session"),
-            "driver_code": str(features.get("driver_code") or "Unknown"),
             "lap_number": int(features.get("lap_number") or 0),
             "position": float(features.get("position")) if features.get("position") is not None else np.nan,
             "compound": str(features.get("compound") or "UNKNOWN").upper(),
@@ -547,14 +751,15 @@ def predict_next_lap(features: Mapping[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError) as error:
         raise ModelServiceError("One or more prediction features have an invalid value.") from error
     if row["year"] < MIN_TRAINING_YEAR or row["lap_number"] < 1:
-        raise ModelServiceError("Prediction requires a year from 2000 onward and a completed lap number.")
+        raise ModelServiceError("Prediction requires a year from 2018 onward and a completed lap number.")
     if math.isnan(row["previous_lap_time_seconds"]):
         raise ModelServiceError("Prediction requires the latest completed lap time in seconds.")
 
     with _lock:
         model = _load_model()
         frame = _prepare_frame([row])
-        prediction = float(model.predict(frame)[0])
+        residual = float(model.predict(frame)[0])
+        prediction = float(row["previous_lap_time_seconds"]) + residual
         metadata = _metadata or {}
     if not math.isfinite(prediction):
         raise ModelServiceError("The trained model returned an invalid lap-time estimate.")

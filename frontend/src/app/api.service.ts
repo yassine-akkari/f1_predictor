@@ -218,6 +218,18 @@ export interface LapTimeModelStatus {
   source_sessions: number;
   trained_at: string | null;
   validation_mae_seconds: number | null;
+  training_mae_seconds: number | null;
+  baseline_mae_seconds: number | null;
+  baseline_name: string | null;
+  beats_baseline: boolean;
+  improvement_over_baseline_percent: number | null;
+  generalization_gap_seconds: number | null;
+  rolling_cv_mae_seconds: number | null;
+  rolling_cv_baseline_mae_seconds: number | null;
+  rolling_cv_years: number[];
+  iteration_count: number | null;
+  holdout_year: number | null;
+  identity_features_excluded: boolean;
   model_version: string | null;
 }
 

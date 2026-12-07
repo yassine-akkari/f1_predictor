@@ -134,6 +134,29 @@ export class LapTimeModelComponent implements OnInit {
     return value === null || value === undefined ? '—' : `${value.toFixed(3)}s`;
   }
 
+  get baselineMaeLabel(): string {
+    const value = this.status?.baseline_mae_seconds;
+    if (value === null || value === undefined) return '—';
+    const name = this.status?.baseline_name?.replaceAll('-', ' ') ?? 'baseline';
+    return `${name}: ${value.toFixed(3)}s`;
+  }
+
+  get generalizationGapLabel(): string {
+    const value = this.status?.generalization_gap_seconds;
+    if (value === null || value === undefined) return '—';
+    return `${value > 0 ? '+' : ''}${value.toFixed(3)}s`;
+  }
+
+  get rollingCvLabel(): string {
+    const modelMae = this.status?.rolling_cv_mae_seconds;
+    const baselineMae = this.status?.rolling_cv_baseline_mae_seconds;
+    const years = this.status?.rolling_cv_years ?? [];
+    if (modelMae === null || modelMae === undefined || baselineMae === null || baselineMae === undefined || !years.length) {
+      return '—';
+    }
+    return `${years[0]}–${years[years.length - 1]} · ${modelMae.toFixed(3)}s / ${baselineMae.toFixed(3)}s`;
+  }
+
   selectDriver(driverCode: string): void {
     this.selectedDriverCode = driverCode;
     this.prediction = null;

@@ -29,10 +29,16 @@
         <div><span>GPU DETECTED</span><strong>{{ status ? (status.gpu_available ? 'YES' : 'NO') : '—' }}</strong></div>
         <div><span>TRAINING LAPS</span><strong>{{ (status?.training_rows ?? 0) | number }}</strong></div>
         <div><span>RICH SESSIONS</span><strong>{{ status?.source_sessions || 0 }}</strong></div>
+        <div><span>HELD-OUT SEASON</span><strong>{{ status?.holdout_year ?? '—' }}</strong></div>
         <div><span>VALIDATION MAE</span><strong>{{ validationMaeLabel }}</strong></div>
+        <div><span>ROLLING CV / BASELINE</span><strong>{{ rollingCvLabel }}</strong></div>
+        <div><span>BEST SIMPLE BASELINE</span><strong>{{ baselineMaeLabel }}</strong></div>
+        <div><span>TREES SELECTED FROM FOLDS</span><strong>{{ status?.iteration_count ?? '—' }}</strong></div>
+        <div><span>GENERALIZATION GAP</span><strong>{{ generalizationGapLabel }}</strong></div>
+        <div><span>BEATS BASELINE</span><strong>{{ status ? (status.beats_baseline ? 'YES' : 'NO — TRAINING BLOCKED') : '—' }}</strong></div>
       </div>
 
-      <p class="training-note">RaceData supplies broad historical timing coverage. FastF1 and OpenF1 imports add measured session details, including compound and tyre age where available.</p>
+      <p class="training-note">Driver and event IDs are excluded. The complete latest season is held out, and validation must beat both a previous-lap and rolling-mean baseline before predictions are enabled.</p>
 
       <button type="button" class="train-button" (click)="trainModel()" [disabled]="training || loadingStatus">
         <span class="spinner" *ngIf="training" aria-hidden="true"></span>
@@ -97,5 +103,5 @@
   </div>
 
   <div class="model-message" *ngIf="message" [class.message-error]="messageIsError" role="status">{{ message }}</div>
-  <p class="model-footnote">Experimental estimate, not a live timing feed. A held-out-race validation score appears after training; importing more seasons and circuits improves coverage.</p>
+  <p class="model-footnote">Experimental estimate, not a live timing feed. Validation holds out the complete latest season; pit, outlier, and tyre-change laps are filtered. The displayed error applies to these routine-lap examples.</p>
 </section>
