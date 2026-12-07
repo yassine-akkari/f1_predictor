@@ -7,7 +7,7 @@
 .model-refresh { flex: 0 0 auto; color: #959ba4; border: 1px solid #34373d; border-radius: 3px; background: #17191c; padding: 8px 10px; font-size: 8px; font-weight: 800; letter-spacing: .1em; cursor: pointer; }
 .model-refresh:hover:not(:disabled) { border-color: #8a3a42; color: #f0b1b5; }
 .model-refresh:disabled { opacity: .55; cursor: wait; }
-.model-grid { display: grid; grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr); gap: 12px; }
+.model-grid { display: grid; grid-template-columns: minmax(290px, .78fr) minmax(0, 1.22fr); align-items: start; gap: 12px; }
 .model-card { min-width: 0; padding: 17px; border: 1px solid #292c31; border-radius: 5px; background: #181a1d; }
 .card-title-row { display: flex; align-items: flex-start; justify-content: space-between; padding-bottom: 13px; border-bottom: 1px solid #2b2e33; margin-bottom: 13px; }
 .card-title-row .section-kicker { margin-bottom: 6px; }
@@ -34,27 +34,88 @@
 .model-select { width: 100%; height: 35px; border: 1px solid #34373d; border-radius: 3px; background: #121416; color: #e4e6e9; padding: 0 9px; color-scheme: dark; font: inherit; font-size: 9px; }
 .model-select:focus { outline: 0; border-color: #b63844; box-shadow: 0 0 0 2px #b6384422; }
 .model-select:disabled { opacity: .55; }
-.selected-session { color: #7e858e; font-size: 8px; margin: 8px 0 0; }
-.empty-sessions { display: grid; gap: 4px; padding: 9px 10px; margin-top: 9px; border-left: 2px solid #bf8d47; background: #201d19; }
-.empty-sessions strong { color: #d7ba86; font-size: 8px; }
-.empty-sessions span { color: #97938b; font-size: 8px; line-height: 1.45; }
 .predict-button { margin-top: 13px; border-color: #41624d; background: #2f7049; }
 .predict-button:hover:not(:disabled) { background: #388456; }
-.prediction-lock { color: #777e87; font-size: 8px; margin: 7px 0 0; }
 .prediction-result { display: grid; gap: 4px; padding: 11px 12px; margin-top: 11px; border: 1px solid #315a43; border-radius: 3px; background: #17221b; }
 .result-label { display: flex; justify-content: space-between; color: #91cba5; font-size: 7px; letter-spacing: .11em; font-weight: 900; }
 .result-label span { color: #788d80; }
 .prediction-result > strong { color: #f1f3f4; font-size: 25px; line-height: 1.1; letter-spacing: -.03em; }
 .prediction-result > strong small { margin-left: 3px; color: #9ca49e; font-size: 12px; font-weight: 500; }
 .result-context { color: #8d9890; font-size: 8px; line-height: 1.5; }
-.result-comparison { display: flex; flex-wrap: wrap; gap: 20px; border-top: 1px solid #2c4435; padding-top: 8px; margin-top: 3px; }
-.result-comparison span { display: grid; gap: 3px; color: #d5e1d8; font-size: 10px; font-weight: 800; }
-.result-comparison small { color: #7c9383; font-size: 6px; letter-spacing: .1em; }
-.result-comparison-note { color: #76877b; font-size: 7px; line-height: 1.4; }
-.result-unavailable { border-top: 1px solid #2c4435; padding-top: 8px; margin-top: 3px; color: #9ca49e; font-size: 8px; line-height: 1.5; }
+.result-weather-source,.result-error { color: #8d9890; font-size: 8px; line-height: 1.5; }
+.result-weather-source strong { color: #b4c7b8; }
+.result-error { color: #76877b; }
 .model-message { padding: 9px 11px; margin-top: 12px; border: 1px solid #315a43; border-radius: 3px; background: #17221b; color: #9acbaa; font-size: 9px; line-height: 1.5; }
 .model-message.message-error { border-color: #77313a; background: #2b171a; color: #ffc4ca; }
 .model-footnote { color: #656c75; font-size: 8px; line-height: 1.5; margin: 10px 0 0; }
+
+.form-section-title { display: flex; align-items: baseline; gap: 8px; margin: 13px 0 8px; padding-bottom: 7px; border-bottom: 1px solid #2b2e33; }
+.form-section-title > span { color: #ed5964; font-size: 7px; font-weight: 900; letter-spacing: .1em; }
+.form-section-title > strong { color: #c5c9ce; font-size: 8px; letter-spacing: .1em; }
+.form-section-title > small { margin-left: auto; color: #696f78; font-size: 7px; text-align: right; }
+.location-search-row { display: grid; gap: 5px; }
+.location-search-row .model-label { margin: 2px 0 0; }
+.search-controls { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 7px; }
+.model-input { width: 100%; min-width: 0; height: 34px; border: 1px solid #34373d; border-radius: 3px; background: #121416; color: #e4e6e9; padding: 0 9px; color-scheme: dark; font: inherit; font-size: 9px; outline: 0; }
+.model-input:focus { border-color: #b63844; box-shadow: 0 0 0 2px #b6384422; }
+.model-input::placeholder { color: #5f6670; }
+.secondary-button,.weather-load-button { min-height: 34px; border: 1px solid #42464d; border-radius: 3px; background: #202226; color: #c3c7cc; padding: 0 12px; font-size: 8px; font-weight: 900; letter-spacing: .08em; cursor: pointer; }
+.secondary-button:hover:not(:disabled),.weather-load-button:hover:not(:disabled) { border-color: #9c4149; color: #f0b1b5; }
+.secondary-button:disabled,.weather-load-button:disabled { opacity: .45; cursor: not-allowed; }
+.location-results { display: grid; gap: 4px; max-height: 180px; overflow-y: auto; margin-top: 7px; }
+.location-result { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 8px 10px; border: 1px solid #303339; border-radius: 3px; background: #141619; color: #d9dce0; text-align: left; cursor: pointer; }
+.location-result:hover { border-color: #8b3942; background: #21191b; }
+.location-result strong,.location-result small { display: block; }
+.location-result strong { font-size: 9px; }
+.location-result small { color: #858b94; font-size: 8px; margin-top: 3px; }
+.location-arrow { color: #ed6871; }
+.venue-date-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(145px,.8fr); gap: 10px; align-items: end; margin-top: 10px; }
+.selected-venue { display: grid; gap: 4px; min-height: 58px; padding: 8px 10px; border-left: 2px solid #ed4552; background: #1c1b1d; }
+.selected-venue small,.race-date-field .model-label { color: #737a84; font-size: 7px; font-weight: 800; letter-spacing: .1em; }
+.selected-venue strong { overflow: hidden; color: #e2e4e7; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.selected-venue span { color: #888e97; font-size: 8px; }
+.venue-empty { border-left-color: #545960; }
+.venue-empty strong { color: #a4a9b0; }
+.race-date-field .model-label { margin: 0 0 6px; }
+.weather-title { margin-top: 17px; }
+.weather-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 34px; }
+.weather-actions p { margin: 0; color: #777e87; font-size: 8px; line-height: 1.5; }
+.weather-actions .error-hint,.error-hint { color: #e3ac72; }
+.weather-loading { display: inline-flex; align-items: center; gap: 7px; }
+.weather-load-button { flex: 0 0 auto; color: #9bc5a8; border-color: #355540; background: #17221b; }
+.weather-load-button span { font-size: 12px; margin-left: 4px; }
+.weather-card { margin-top: 9px; padding: 11px; border: 1px solid #30373a; border-radius: 4px; background: #141719; }
+.weather-card-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.weather-card-heading > div { display: grid; gap: 4px; min-width: 0; }
+.weather-card-heading small { color: #718078; font-size: 6px; font-weight: 900; letter-spacing: .11em; }
+.weather-card-heading strong { color: #dce1de; font-size: 10px; }
+.weather-card-heading strong span { color: #969e98; font-weight: 500; }
+.weather-source { color: #777f79; font-size: 7px; }
+.weather-safety { flex: 0 0 auto; border: 1px solid #315a43; border-radius: 3px; padding: 5px 6px; color: #91cba5; font-size: 6px; font-weight: 900; letter-spacing: .08em; }
+.weather-safety.weather-observed { border-color: #68563b; color: #d6b879; }
+.weather-condition-line { display: flex; align-items: center; gap: 8px; margin: 10px 0 8px; color: #d5ded7; font-size: 9px; }
+.weather-glyph { color: #82b3c0; font-size: 15px; }
+.weather-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 7px; }
+.weather-metrics > div { display: grid; gap: 5px; min-width: 0; padding-top: 7px; border-top: 1px solid #292d30; }
+.weather-metrics small { color: #68716b; font-size: 6px; letter-spacing: .08em; }
+.weather-metrics strong { color: #c4ccc7; font-size: 8px; white-space: nowrap; }
+.weather-metrics strong span { color: #727b74; font-size: 7px; font-weight: 500; }
+.manual-weather { margin-top: 10px; padding: 10px; border: 1px solid #665336; border-radius: 3px; background: #211e19; }
+.manual-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.manual-heading strong { color: #e0c38d; font-size: 9px; }
+.manual-heading span { color: #bc9559; font-size: 6px; font-weight: 900; letter-spacing: .1em; }
+.manual-weather > p { margin: 5px 0 2px; color: #a79c87; font-size: 8px; line-height: 1.5; }
+.input-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 9px; }
+.manual-weather-grid { margin-top: 6px; }
+.manual-weather .model-label { margin-top: 8px; }
+.manual-weather .model-input { margin-top: 5px; }
+.conditions-title { margin-top: 17px; }
+.race-input-grid .model-label { margin-top: 9px; }
+.model-label > span { margin-left: 4px; color: #696f78; font-size: 6px; font-weight: 500; }
+.form-hint { color: #777e87; font-size: 8px; line-height: 1.5; margin: 7px 0 0; }
+.forecast-provenance { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 9px; padding: 7px 8px; border: 1px solid #2e4737; border-radius: 3px; background: #17201a; color: #87998c; font-size: 7px; }
+.forecast-provenance .status-dot { width: 5px; height: 5px; background: #78ba8d; box-shadow: none; }
+.forecast-provenance strong { color: #a9c1b0; }
 
 @media (max-width: 760px) {
   .model-grid { grid-template-columns: 1fr; }
@@ -64,4 +125,8 @@
   .model-refresh { padding: 7px; font-size: 7px; }
   .model-card { padding: 13px; }
   .model-metrics { grid-template-columns: 1fr; }
+  .weather-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .venue-date-row { grid-template-columns: 1fr; }
+  .form-section-title > small { max-width: 46%; }
+  .weather-actions { align-items: flex-start; }
 }

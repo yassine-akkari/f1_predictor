@@ -1,34 +1,71 @@
 from __future__ import annotations
 
 import logging
-from statistics import mean
-from typing import Any
+import re
+from datetime import date, datetime, timezone
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_, select
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.models import ProviderLap, ProviderSession
+from app.models import HistoricalRace
 from app.services.lap_time_model import (
     ModelServiceError,
     get_model_status,
     predict_next_lap,
     train_model,
 )
+from app.services.weather_sources import enrich_race_weather
 
 
 router = APIRouter(prefix="/api/model", tags=["lap-time prediction"])
 logger = logging.getLogger(__name__)
 
 
-class NextLapPredictionRequest(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+class WeatherAwareLapPredictionRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, str_strip_whitespace=True)
 
-    session_id: int = Field(gt=0)
-    driver_code: str = Field(min_length=1, max_length=12)
-    based_on_lap: int | None = Field(default=None, ge=1)
+    circuit_name: str = Field(min_length=1, max_length=160)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    race_date: date = Field(ge=date(2018, 1, 1), le=date(2100, 12, 31))
+    session_name: Literal["Race"] = "Race"
+    weather_code: int | None = Field(default=None, ge=0, le=99)
+    temperature_2m_min_c: float | None = Field(default=None, ge=-80, le=65)
+    temperature_2m_max_c: float | None = Field(default=None, ge=-80, le=65)
+    relative_humidity_2m_mean_pct: float | None = Field(default=None, ge=0, le=100)
+    precipitation_sum_mm: float | None = Field(default=None, ge=0, le=2500)
+    wind_speed_10m_max_kmh: float | None = Field(default=None, ge=0, le=400)
+    weather_prediction_safe: bool = False
+    weather_source_name: str | None = Field(default=None, max_length=100)
+    compound: str = Field(min_length=1, max_length=24)
+    tyre_age_laps: int = Field(ge=0, le=100)
+    lap_number: int = Field(ge=1, le=200)
+    total_laps: int = Field(ge=5, le=200)
+    previous_lap_time_seconds: float = Field(ge=50, le=200)
+    previous_3_lap_mean_seconds: float | None = Field(default=None, ge=50, le=200)
+    position: int | None = Field(default=None, ge=1, le=30)
+
+    @model_validator(mode="after")
+    def validate_prediction_inputs(self) -> "WeatherAwareLapPredictionRequest":
+        if not self.weather_prediction_safe:
+            raise ValueError("Use Open-Meteo forecast-safe weather or enter a pre-race forecast.")
+        if self.lap_number >= self.total_laps:
+            raise ValueError("lap_number must be before the final lap to predict a following lap.")
+        if (
+            self.temperature_2m_min_c is not None
+            and self.temperature_2m_max_c is not None
+            and self.temperature_2m_min_c > self.temperature_2m_max_c
+        ):
+            raise ValueError("Minimum air temperature cannot exceed maximum air temperature.")
+        normalized_compound = self.compound.upper()
+        if not re.fullmatch(r"[A-Z0-9 _-]{1,24}", normalized_compound):
+            raise ValueError("compound contains unsupported characters.")
+        self.compound = normalized_compound
+        return self
 
 
 @router.get("/status")
@@ -37,6 +74,7 @@ def model_status() -> dict[str, Any]:
     status.setdefault("source_name", "RaceData archive + FastF1/OpenF1 measured laps")
     status.setdefault("training_rows", 0)
     status.setdefault("source_sessions", 0)
+    status.setdefault("archive_races", 0)
     status.setdefault("gpu_available", False)
     status.setdefault("trained", False)
     status.setdefault("device", "GPU")
@@ -44,12 +82,40 @@ def model_status() -> dict[str, Any]:
     status.setdefault("trained_at", None)
     status.setdefault("validation_mae_seconds", None)
     status.setdefault("model_version", None)
+    status.setdefault("weather_coverage_pct", 0.0)
     return status
 
 
 @router.post("/train")
 def train_lap_time_model(db: Session = Depends(get_db)) -> dict[str, Any]:
     try:
+        last_year = datetime.now(timezone.utc).year
+        race_total = int(
+            db.scalar(
+                select(func.count(HistoricalRace.race_id)).where(
+                    HistoricalRace.year.between(2018, last_year)
+                )
+            )
+            or 0
+        )
+        weather_processed = weather_safe = 0
+        offset = 0
+        while offset < race_total:
+            page = enrich_race_weather(
+                db, from_year=2018, to_year=last_year, limit=50, offset=offset
+            )
+            count = int(page.get("processed", 0))
+            if count <= 0:
+                break
+            weather_processed += count
+            weather_safe += int(page.get("prediction_safe_count", 0))
+            offset += count
+        logger.info(
+            "Prepared Open-Meteo forecasts for %d/%d historical races (%d forecast-safe)",
+            weather_processed,
+            race_total,
+            weather_safe,
+        )
         result = train_model(db)
     except ModelServiceError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -62,73 +128,39 @@ def train_lap_time_model(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 @router.post("/predict")
-def predict_session_next_lap(
-    request: NextLapPredictionRequest,
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    session = db.scalar(
-        select(ProviderSession).where(ProviderSession.id == request.session_id)
-    )
-    if session is None:
-        raise HTTPException(status_code=404, detail="Imported measured session not found.")
-
-    laps = db.scalars(
-        select(ProviderLap)
-        .where(
-            ProviderLap.session_id == request.session_id,
-            or_(
-                ProviderLap.driver_code == request.driver_code,
-                ProviderLap.driver_number == request.driver_code,
-            ),
-        )
-        .order_by(ProviderLap.lap_number)
-    ).all()
-    usable_laps = [
-        lap
-        for lap in laps
-        if not lap.is_pit_out_lap and lap.lap_time_seconds > 0 and lap.compound
-    ]
-    if not usable_laps:
-        raise HTTPException(
-            status_code=422,
-            detail="This driver has no clean laps with tire compound data in the selected session.",
-        )
-
-    if request.based_on_lap is not None:
-        candidate_laps = [
-            lap for lap in usable_laps if lap.lap_number <= request.based_on_lap
-        ]
-        if not candidate_laps:
-            raise HTTPException(
-                status_code=422,
-                detail="No clean lap is available at or before the selected checkpoint.",
-            )
-    else:
-        lap_by_number = {lap.lap_number: lap for lap in laps}
-        candidate_laps = [
-            lap
-            for lap in usable_laps
-            if (target := lap_by_number.get(lap.lap_number + 1)) is not None
-            and not target.is_pit_out_lap
-            and target.lap_time_seconds > 0
-            and target.compound
-        ] or usable_laps
-
-    source_lap = candidate_laps[-1]
-    recent_laps = [lap for lap in usable_laps if lap.lap_number <= source_lap.lap_number][-3:]
+def predict_next_lap_endpoint(request: WeatherAwareLapPredictionRequest) -> dict[str, Any]:
+    safe_weather = request.weather_prediction_safe
     features = {
-        "year": session.year,
-        "meeting_name": session.meeting_name,
-        "session_name": session.session_name,
-        "driver_code": source_lap.driver_code or source_lap.driver_number,
-        "lap_number": source_lap.lap_number,
-        "position": source_lap.position,
-        "compound": source_lap.compound,
-        "tyre_age": source_lap.tyre_age,
-        "previous_lap_time_seconds": source_lap.lap_time_seconds,
-        "previous_3_lap_mean_seconds": mean(
-            lap.lap_time_seconds for lap in recent_laps
+        "year": request.race_date.year,
+        "circuit_name": request.circuit_name,
+        "session_name": request.session_name,
+        "lap_number": request.lap_number,
+        "total_laps": request.total_laps,
+        "race_progress": request.lap_number / request.total_laps,
+        "position": request.position,
+        "compound": request.compound,
+        "tyre_age": request.tyre_age_laps,
+        "previous_lap_time_seconds": request.previous_lap_time_seconds,
+        "previous_3_lap_mean_seconds": request.previous_3_lap_mean_seconds,
+        "weather_prediction_safe": safe_weather,
+        "weather_available": any(
+            value is not None
+            for value in (
+                request.weather_code,
+                request.temperature_2m_min_c,
+                request.temperature_2m_max_c,
+                request.relative_humidity_2m_mean_pct,
+                request.precipitation_sum_mm,
+                request.wind_speed_10m_max_kmh,
+            )
         ),
+        "weather_source_name": request.weather_source_name or "User-supplied forecast",
+        "weather_code": request.weather_code,
+        "temperature_2m_min_c": request.temperature_2m_min_c,
+        "temperature_2m_max_c": request.temperature_2m_max_c,
+        "relative_humidity_2m_mean_pct": request.relative_humidity_2m_mean_pct,
+        "precipitation_sum_mm": request.precipitation_sum_mm,
+        "wind_speed_10m_max_kmh": request.wind_speed_10m_max_kmh,
     }
     try:
         prediction = predict_next_lap(features)
@@ -138,47 +170,34 @@ def predict_session_next_lap(
         logger.exception("Lap-time prediction failed")
         raise HTTPException(status_code=500, detail="Lap-time prediction failed. Check the backend log for details.") from error
 
-    result = dict(prediction) if isinstance(prediction, dict) else {
-        "predicted_lap_time_seconds": float(prediction)
-    }
-    predicted_seconds = result.get("predicted_lap_time_seconds")
-    if predicted_seconds is None:
-        predicted_seconds = result.get("prediction_seconds", result.get("prediction"))
-    if predicted_seconds is None:
-        raise HTTPException(status_code=500, detail="The model returned no lap-time estimate.")
-
     status = get_model_status()
-    actual_target = next(
-        (lap for lap in laps if lap.lap_number == source_lap.lap_number + 1),
-        None,
-    )
-    actual_target_seconds = (
-        actual_target.lap_time_seconds
-        if actual_target is not None
-        and not actual_target.is_pit_out_lap
-        and actual_target.lap_time_seconds > 0
-        and actual_target.compound
-        else None
-    )
-    absolute_error_seconds = (
-        abs(actual_target_seconds - float(predicted_seconds))
-        if actual_target_seconds is not None
-        else None
-    )
     return {
-        "predicted_lap_time_seconds": float(predicted_seconds),
-        "estimated_error_seconds": result.get("estimated_error_seconds"),
-        "previous_lap_time_seconds": source_lap.lap_time_seconds,
-        "based_on_lap": source_lap.lap_number,
-        "target_lap": source_lap.lap_number + 1,
-        "actual_target_lap_time_seconds": actual_target_seconds,
-        "absolute_error_seconds": (
-            round(absolute_error_seconds, 3)
-            if absolute_error_seconds is not None
-            else None
+        "predicted_lap_time_seconds": prediction["predicted_lap_time_seconds"],
+        "estimated_error_seconds": prediction.get("estimated_error_seconds"),
+        "model_version": prediction.get("model_version", status.get("model_version")),
+        "device": prediction.get("device", status.get("device", "GPU")),
+        "weather_prediction_safe": safe_weather,
+        "weather_source_name": request.weather_source_name or "User-supplied forecast",
+        "circuit_name": request.circuit_name,
+        "race_date": request.race_date.isoformat(),
+        "latitude": request.latitude,
+        "longitude": request.longitude,
+        "session_name": request.session_name,
+        "weather_code": request.weather_code if safe_weather else None,
+        "temperature_2m_min_c": request.temperature_2m_min_c if safe_weather else None,
+        "temperature_2m_max_c": request.temperature_2m_max_c if safe_weather else None,
+        "relative_humidity_2m_mean_pct": (
+            request.relative_humidity_2m_mean_pct if safe_weather else None
         ),
-        "model_version": result.get("model_version", status.get("model_version")),
-        "device": result.get("device", status.get("device", "GPU")),
-        "source_session": session.meeting_name,
-        "driver_code": source_lap.driver_code or source_lap.driver_number,
+        "precipitation_sum_mm": request.precipitation_sum_mm if safe_weather else None,
+        "wind_speed_10m_max_kmh": request.wind_speed_10m_max_kmh if safe_weather else None,
+        "compound": request.compound,
+        "tyre_age_laps": request.tyre_age_laps,
+        "lap_number": request.lap_number,
+        "target_lap": request.lap_number + 1,
+        "total_laps": request.total_laps,
+        "race_progress": round(request.lap_number / request.total_laps, 4),
+        "previous_lap_time_seconds": request.previous_lap_time_seconds,
+        "previous_3_lap_mean_seconds": request.previous_3_lap_mean_seconds,
+        "position": request.position,
     }

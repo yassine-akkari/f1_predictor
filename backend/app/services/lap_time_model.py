@@ -12,37 +12,55 @@ import json
 import logging
 import math
 import os
+import re
 import threading
-from collections import deque
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
 
 import numpy as np
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import (
     HistoricalLap,
     HistoricalPitStop,
     HistoricalRace,
+    HistoricalRaceWeather,
+    HistoricalResult,
+    OpenMeteoDailyCache,
     ProviderLap,
     ProviderSession,
 )
 
-MODEL_VERSION = "next-lap-catboost-3-residual-rolling-cv"
+MODEL_VERSION = "next-lap-catboost-4-weather-residual-rolling-cv"
 FEATURE_COLUMNS = [
     "year",
     "session_name",
     "lap_number",
+    "race_progress",
     "position",
     "compound",
     "tyre_age",
     "previous_lap_time_seconds",
     "previous_3_lap_mean_seconds",
+    "weather_code",
+    "temperature_2m_min_c",
+    "temperature_2m_max_c",
+    "relative_humidity_2m_mean_pct",
+    "precipitation_sum_mm",
+    "wind_speed_10m_max_kmh",
 ]
-CATEGORICAL_COLUMNS = ["session_name", "compound"]
+CATEGORICAL_COLUMNS = ["session_name", "compound", "weather_code"]
+WEATHER_NUMERIC_COLUMNS = [
+    "temperature_2m_min_c",
+    "temperature_2m_max_c",
+    "relative_humidity_2m_mean_pct",
+    "precipitation_sum_mm",
+    "wind_speed_10m_max_kmh",
+]
 MIN_TRAINING_ROWS = 1_000
 MAX_TRAINING_EXAMPLES = 600_000
 MIN_LAP_SECONDS = 50.0
@@ -50,6 +68,7 @@ MAX_LAP_SECONDS = 200.0
 MIN_TRAINING_YEAR = 2018
 MAX_ITERATIONS = 900
 EARLY_STOPPING_ROUNDS = 60
+MIN_SAFE_WEATHER_COVERAGE = 0.50
 
 _lock = threading.RLock()
 _model = None
@@ -217,6 +236,10 @@ def get_model_status() -> dict[str, Any]:
             "validation_policy": (_metadata or {}).get("validation_policy"),
             "model_version": (_metadata or {}).get("model_version", MODEL_VERSION),
             "holdout_year": (_metadata or {}).get("holdout_year"),
+            "safe_weather_examples": (_metadata or {}).get("safe_weather_examples", 0),
+            "safe_weather_groups": (_metadata or {}).get("safe_weather_groups", 0),
+            "weather_coverage_pct": (_metadata or {}).get("weather_coverage_pct"),
+            "weather_coverage_by_year": (_metadata or {}).get("weather_coverage_by_year", []),
             "identity_features_excluded": True,
         }
         return status
@@ -241,18 +264,158 @@ def _is_routine_lap(seconds: float, recent_times: deque[float]) -> bool:
     return 0.75 <= ratio <= 1.25
 
 
+def _normalize_event_name(value: str | None) -> str:
+    """Match the weather service's strict normalized event-name rule."""
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+
+
+def _optional_finite_float(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _weather_features(source: Mapping[str, Any]) -> dict[str, Any]:
+    weather_fields = (
+        "weather_code",
+        *WEATHER_NUMERIC_COLUMNS,
+    )
+    safe = bool(source.get("weather_prediction_safe", source.get("prediction_safe", False)))
+    available = bool(source.get("weather_available", source.get("available", True)))
+    has_values = any(source.get(name) is not None for name in weather_fields)
+    safe = safe and available and has_values
+    if not safe:
+        values: dict[str, Any] = {
+            "weather_code": "UNKNOWN",
+            **{name: np.nan for name in WEATHER_NUMERIC_COLUMNS},
+        }
+    else:
+        code = source.get("weather_code")
+        code_number = _optional_finite_float(code)
+        code_value = str(int(code_number)) if code_number is not None else "UNKNOWN"
+        values = {"weather_code": code_value}
+        for name in WEATHER_NUMERIC_COLUMNS:
+            number = _optional_finite_float(source.get(name))
+            values[name] = number if number is not None else np.nan
+    values["_weather_safe"] = safe
+    values["_weather_linked"] = bool(source.get("weather_linked", safe))
+    values["_weather_source_name"] = source.get("weather_source_name")
+    values["_weather_dataset_kind"] = source.get("weather_dataset_kind")
+    values["_weather_group"] = source.get("weather_group")
+    return values
+
+
 def _make_features(source: Mapping[str, Any], recent_times: deque[float]) -> dict[str, Any]:
     mean_recent = float(np.mean(recent_times)) if recent_times else np.nan
     previous_lap = _valid_lap_time(source.get("lap_time_seconds"))
-    return {
+    lap_number = int(source.get("lap_number") or 0)
+    progress = _optional_finite_float(source.get("race_progress"))
+    if progress is None:
+        total_laps = _optional_finite_float(source.get("total_laps"))
+        progress = lap_number / total_laps if total_laps and total_laps > 0 else np.nan
+    if not math.isnan(progress):
+        progress = min(max(progress, 0.0), 1.0)
+    features = {
         "year": int(source.get("year") or 0),
         "session_name": str(source.get("session_name") or "Race"),
-        "lap_number": int(source.get("lap_number") or 0),
+        "lap_number": lap_number,
+        "race_progress": progress,
         "position": float(source.get("position")) if source.get("position") is not None else np.nan,
         "compound": str(source.get("compound") or "UNKNOWN").upper(),
         "tyre_age": float(source.get("tyre_age")) if source.get("tyre_age") is not None else np.nan,
         "previous_lap_time_seconds": previous_lap if previous_lap is not None else np.nan,
         "previous_3_lap_mean_seconds": mean_recent,
+    }
+    features.update(_weather_features(source))
+    return features
+
+
+def _weather_coverage_summary(examples: list[dict[str, Any]]) -> dict[str, Any]:
+    by_year: dict[int, dict[str, Any]] = {}
+    by_source: dict[tuple[str, str], dict[str, Any]] = {}
+    for example in examples:
+        year = int(example["year"])
+        year_entry = by_year.setdefault(
+            year,
+            {
+                "year": year,
+                "examples": 0,
+                "safe_examples": 0,
+                "linked_examples": 0,
+                "unsafe_or_missing_examples": 0,
+                "safe_groups": set(),
+                "linked_groups": set(),
+                "source_counts": defaultdict(int),
+                "dataset_counts": defaultdict(int),
+            },
+        )
+        year_entry["examples"] += 1
+        group = example.get("_weather_group")
+        if example.get("_weather_linked"):
+            year_entry["linked_examples"] += 1
+            if group is not None:
+                year_entry["linked_groups"].add(group)
+        if example.get("_weather_safe"):
+            year_entry["safe_examples"] += 1
+            if group is not None:
+                year_entry["safe_groups"].add(group)
+        else:
+            year_entry["unsafe_or_missing_examples"] += 1
+        source_name = str(example.get("_weather_source_name") or "unmatched")
+        dataset_kind = str(example.get("_weather_dataset_kind") or "unmatched")
+        source_entry = by_source.setdefault(
+            (source_name, dataset_kind),
+            {"source_name": source_name, "dataset_kind": dataset_kind, "examples": 0, "safe_examples": 0},
+        )
+        source_entry["examples"] += 1
+        if example.get("_weather_safe"):
+            source_entry["safe_examples"] += 1
+        year_entry["source_counts"][source_name] += 1
+        year_entry["dataset_counts"][dataset_kind] += 1
+
+    by_year_rows = []
+    for year in sorted(by_year):
+        entry = by_year[year]
+        total = entry["examples"]
+        by_year_rows.append(
+            {
+                "year": year,
+                "examples": total,
+                "safe_weather_examples": entry["safe_examples"],
+                "linked_weather_examples": entry["linked_examples"],
+                "unsafe_or_missing_examples": entry["unsafe_or_missing_examples"],
+                "safe_weather_groups": len(entry["safe_groups"]),
+                "linked_weather_groups": len(entry["linked_groups"]),
+                "safe_coverage_pct": round(entry["safe_examples"] / total * 100, 2) if total else 0.0,
+                "source_counts": dict(sorted(entry["source_counts"].items())),
+                "dataset_kind_counts": dict(sorted(entry["dataset_counts"].items())),
+            }
+        )
+
+    total_examples = len(examples)
+    safe_examples = sum(row["safe_weather_examples"] for row in by_year_rows)
+    safe_groups = {
+        example.get("_weather_group")
+        for example in examples
+        if example.get("_weather_safe") and example.get("_weather_group") is not None
+    }
+    linked_groups = {
+        example.get("_weather_group")
+        for example in examples
+        if example.get("_weather_linked") and example.get("_weather_group") is not None
+    }
+    return {
+        "total_examples": total_examples,
+        "safe_weather_examples": safe_examples,
+        "safe_coverage_pct": round(safe_examples / total_examples * 100, 2) if total_examples else 0.0,
+        "safe_weather_groups": len(safe_groups),
+        "linked_weather_groups": len(linked_groups),
+        "by_year": by_year_rows,
+        "by_source_and_dataset_kind": sorted(
+            by_source.values(), key=lambda row: (row["source_name"], row["dataset_kind"])
+        ),
     }
 
 
@@ -269,6 +432,67 @@ def _collect_examples(
     targets: list[float] = []
     archive_races: set[tuple[str, str]] = set()
     provider_sessions: set[tuple[str, str]] = set()
+
+    weather_stmt = (
+        select(
+            HistoricalRace.race_id,
+            HistoricalRace.year,
+            HistoricalRace.name,
+            HistoricalRaceWeather.weather_cache_key,
+            OpenMeteoDailyCache.dataset_kind,
+            OpenMeteoDailyCache.weather_code,
+            OpenMeteoDailyCache.temperature_2m_min_c,
+            OpenMeteoDailyCache.temperature_2m_max_c,
+            OpenMeteoDailyCache.relative_humidity_2m_mean_pct,
+            OpenMeteoDailyCache.precipitation_sum_mm,
+            OpenMeteoDailyCache.wind_speed_10m_max_kmh,
+            OpenMeteoDailyCache.available,
+            OpenMeteoDailyCache.prediction_safe,
+            OpenMeteoDailyCache.source_name,
+        )
+        .select_from(HistoricalRace)
+        .outerjoin(HistoricalRaceWeather, HistoricalRaceWeather.race_id == HistoricalRace.race_id)
+        .outerjoin(
+            OpenMeteoDailyCache,
+            HistoricalRaceWeather.weather_cache_key == OpenMeteoDailyCache.cache_key,
+        )
+        .where(HistoricalRace.year >= MIN_TRAINING_YEAR)
+    )
+    weather_by_race_id: dict[int, dict[str, Any]] = {}
+    event_races: dict[tuple[int, str], list[int]] = defaultdict(list)
+    for row in db.execute(weather_stmt):
+        race_id = int(row.race_id)
+        year = int(row.year)
+        cache_linked = row.weather_cache_key is not None
+        weather_by_race_id[race_id] = {
+            "weather_code": row.weather_code,
+            "temperature_2m_min_c": row.temperature_2m_min_c,
+            "temperature_2m_max_c": row.temperature_2m_max_c,
+            "relative_humidity_2m_mean_pct": row.relative_humidity_2m_mean_pct,
+            "precipitation_sum_mm": row.precipitation_sum_mm,
+            "wind_speed_10m_max_kmh": row.wind_speed_10m_max_kmh,
+            "weather_prediction_safe": bool(row.available and row.prediction_safe),
+            "weather_available": bool(row.available),
+            "weather_linked": cache_linked,
+            "weather_source_name": row.source_name,
+            "weather_dataset_kind": row.dataset_kind,
+        }
+        normalized_name = _normalize_event_name(row.name)
+        if normalized_name:
+            event_races[(year, normalized_name)].append(race_id)
+
+    historical_race_laps = {
+        int(row.race_id): int(row.total_laps)
+        for row in db.execute(
+            select(
+                HistoricalResult.race_id,
+                func.max(HistoricalResult.laps).label("total_laps"),
+            )
+            .where(HistoricalResult.laps > 0)
+            .group_by(HistoricalResult.race_id)
+        )
+        if row.total_laps is not None
+    }
 
     pit_stop_laps: dict[tuple[int, int], set[int]] = {}
     pit_stop_rows = db.execute(
@@ -330,8 +554,42 @@ def _collect_examples(
             "compound": "UNKNOWN",
             "tyre_age": None,
             "lap_time_seconds": target,
+            "total_laps": historical_race_laps.get(group[0]),
+            "weather_group": ("RaceData", str(group[0])),
+            **weather_by_race_id.get(group[0], {}),
         }
         recent_times.append(target)
+
+    provider_weather: dict[int, dict[str, Any]] = {}
+    for session in db.execute(
+        select(
+            ProviderSession.id,
+            ProviderSession.year,
+            ProviderSession.meeting_name,
+            ProviderSession.session_name,
+        )
+    ):
+        # RaceData weather is for the race date; avoid applying Sunday's forecast
+        # to practice or qualifying sessions held on other days.
+        if _normalize_event_name(session.session_name) != "race":
+            continue
+        normalized_name = _normalize_event_name(session.meeting_name)
+        matches = event_races.get((int(session.year), normalized_name), [])
+        if len(matches) == 1:
+            provider_weather[int(session.id)] = dict(weather_by_race_id.get(matches[0], {}))
+        else:
+            provider_weather[int(session.id)] = {}
+
+    provider_session_laps = {
+        int(row.session_id): int(row.total_laps)
+        for row in db.execute(
+            select(
+                ProviderLap.session_id,
+                func.max(ProviderLap.lap_number).label("total_laps"),
+            ).group_by(ProviderLap.session_id)
+        )
+        if row.total_laps is not None
+    }
 
     provider_stmt = (
         select(
@@ -400,6 +658,9 @@ def _collect_examples(
             "compound": str(row.compound or "UNKNOWN"),
             "tyre_age": row.tyre_age,
             "lap_time_seconds": target,
+            "total_laps": provider_session_laps.get(group[0]),
+            "weather_group": ("provider", str(group[0])),
+            **provider_weather.get(group[0], {}),
         }
         recent_times.append(target)
 
@@ -466,10 +727,19 @@ def train_model(db: Session) -> dict[str, Any]:
     global _model, _metadata
     with _lock:
         examples, targets, archive_races, provider_sessions = _collect_examples(db)
+        weather_coverage = _weather_coverage_summary(examples)
         if len(examples) < MIN_TRAINING_ROWS:
             raise ModelServiceError(
                 f"Only {len(examples):,} consecutive-lap examples are available; "
                 f"at least {MIN_TRAINING_ROWS:,} are required. Import more historical or provider sessions."
+            )
+        if weather_coverage["safe_coverage_pct"] < MIN_SAFE_WEATHER_COVERAGE * 100:
+            raise ModelServiceError(
+                "Forecast-safe Open-Meteo weather is linked to only "
+                f"{weather_coverage['safe_weather_examples']:,} of {weather_coverage['total_examples']:,} "
+                f"training examples ({weather_coverage['safe_coverage_pct']:.1f}%). "
+                "Enrich the historical race forecasts before training; observed weather is excluded "
+                "to prevent future information from leaking into lap predictions."
             )
 
         years = np.asarray([int(row["year"]) for row in examples], dtype=np.int32)
@@ -481,6 +751,15 @@ def train_model(db: Session) -> dict[str, Any]:
             )
         holdout_year = available_years[-1]
         rolling_cv_years = available_years[-4:-1]
+        coverage_by_year = {row["year"]: row for row in weather_coverage["by_year"]}
+        for validation_year in [*rolling_cv_years, holdout_year]:
+            year_coverage = coverage_by_year.get(validation_year, {})
+            if year_coverage.get("safe_coverage_pct", 0.0) < 25.0:
+                raise ModelServiceError(
+                    f"Only {year_coverage.get('safe_coverage_pct', 0.0):.1f}% of {validation_year} "
+                    "validation examples have forecast-safe weather. Add forecast coverage for every "
+                    "validation season before training."
+                )
         final_train_mask = years < holdout_year
         final_valid_mask = years == holdout_year
         training_rows = int(final_train_mask.sum())
@@ -631,6 +910,10 @@ def train_model(db: Session) -> dict[str, Any]:
             "training_rows": training_rows,
             "validation_rows": validation_rows,
             "source_sessions": len(provider_sessions),
+            "safe_weather_examples": weather_coverage["safe_weather_examples"],
+            "safe_weather_groups": weather_coverage["safe_weather_groups"],
+            "weather_coverage_pct": weather_coverage["safe_coverage_pct"],
+            "weather_coverage_by_year": weather_coverage["by_year"],
             "source_name": ", ".join(
                 name
                 for name, present in (
@@ -728,32 +1011,40 @@ def _load_model():
 
 
 def predict_next_lap(features: Mapping[str, Any]) -> dict[str, Any]:
-    """Predict the lap after the supplied latest completed lap."""
+    """Predict one lap from the supplied pre-lap scenario and forecast-safe weather."""
     if not isinstance(features, Mapping):
         raise ModelServiceError("Prediction features must be an object.")
     try:
+        year = int(features.get("year") or 0)
+        lap_number = int(features.get("lap_number") or 0)
+        total_laps = int(features.get("total_laps") or 0)
+        if total_laps < 1 or lap_number > total_laps:
+            raise ValueError("Race lap must be between 1 and total laps.")
+        progress = min(max(lap_number / total_laps, 0.0), 1.0)
+        previous_lap = _valid_lap_time(features.get("previous_lap_time_seconds"))
+        recent_mean = _valid_lap_time(features.get("previous_3_lap_mean_seconds"))
+        weather = _weather_features(features)
         row = {
-            "year": int(features.get("year") or 0),
-            "session_name": str(features.get("session_name") or "Session"),
-            "lap_number": int(features.get("lap_number") or 0),
+            "year": year,
+            "session_name": str(features.get("session_name") or "Race"),
+            "lap_number": lap_number,
+            "race_progress": progress,
             "position": float(features.get("position")) if features.get("position") is not None else np.nan,
             "compound": str(features.get("compound") or "UNKNOWN").upper(),
             "tyre_age": float(features.get("tyre_age")) if features.get("tyre_age") is not None else np.nan,
-            "previous_lap_time_seconds": _valid_lap_time(
-                features.get("previous_lap_time_seconds")
-            ) or np.nan,
-            "previous_3_lap_mean_seconds": (
-                float(features.get("previous_3_lap_mean_seconds"))
-                if features.get("previous_3_lap_mean_seconds") is not None
-                else np.nan
-            ),
+            "previous_lap_time_seconds": previous_lap if previous_lap is not None else np.nan,
+            "previous_3_lap_mean_seconds": recent_mean if recent_mean is not None else np.nan,
+            "weather_code": weather["weather_code"],
+            **{name: weather[name] for name in WEATHER_NUMERIC_COLUMNS},
         }
     except (TypeError, ValueError) as error:
         raise ModelServiceError("One or more prediction features have an invalid value.") from error
-    if row["year"] < MIN_TRAINING_YEAR or row["lap_number"] < 1:
-        raise ModelServiceError("Prediction requires a year from 2018 onward and a completed lap number.")
+    if year < MIN_TRAINING_YEAR or lap_number < 1:
+        raise ModelServiceError("Prediction requires a race date from 2018 onward and a valid race lap.")
     if math.isnan(row["previous_lap_time_seconds"]):
         raise ModelServiceError("Prediction requires the latest completed lap time in seconds.")
+    if not weather["_weather_safe"]:
+        raise ModelServiceError("Prediction requires forecast-safe weather or a user-supplied pre-race forecast.")
 
     with _lock:
         model = _load_model()
@@ -769,4 +1060,7 @@ def predict_next_lap(features: Mapping[str, Any]) -> dict[str, Any]:
         "estimated_error_seconds": round(float(error_estimate), 3) if error_estimate is not None else None,
         "model_version": metadata.get("model_version", MODEL_VERSION),
         "device": metadata.get("device", _requested_device()),
+        "weather_prediction_safe": weather["_weather_safe"],
+        "weather_source_name": features.get("weather_source_name") or "User-supplied forecast",
+        "race_progress": round(progress, 4),
     }

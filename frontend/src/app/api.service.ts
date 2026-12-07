@@ -229,25 +229,93 @@ export interface LapTimeModelStatus {
   rolling_cv_years: number[];
   iteration_count: number | null;
   holdout_year: number | null;
+  safe_weather_examples: number;
+  safe_weather_groups: number;
+  weather_coverage_pct: number | null;
+  weather_coverage_by_year: Array<{
+    year: number;
+    examples: number;
+    safe_weather_examples: number;
+    safe_coverage_pct: number;
+    linked_weather_groups: number;
+  }>;
   identity_features_excluded: boolean;
   model_version: string | null;
 }
 
 export interface LapTimePredictionRequest {
-  session_id: number;
-  driver_code: string;
-  based_on_lap?: number;
+  circuit_name: string;
+  latitude: number;
+  longitude: number;
+  race_date: string;
+  session_name: 'Race';
+  weather_code: number | null;
+  temperature_2m_min_c: number | null;
+  temperature_2m_max_c: number | null;
+  relative_humidity_2m_mean_pct: number | null;
+  precipitation_sum_mm: number | null;
+  wind_speed_10m_max_kmh: number | null;
+  weather_prediction_safe: boolean;
+  weather_source_name?: string;
+  compound: PredictionCompound;
+  tyre_age_laps: number;
+  lap_number: number;
+  total_laps: number;
+  previous_lap_time_seconds: number;
+  previous_3_lap_mean_seconds?: number | null;
+  position?: number | null;
 }
 
 export interface LapTimePredictionResponse {
   predicted_lap_time_seconds: number;
-  previous_lap_time_seconds: number;
-  based_on_lap: number;
-  target_lap: number;
+  estimated_error_seconds: number | null;
   model_version: string;
   device: string;
-  actual_target_lap_time_seconds: number | null;
-  absolute_error_seconds: number | null;
+  weather_prediction_safe: boolean;
+  weather_source_name: string;
+  circuit_name: string;
+  race_date: string;
+  lap_number: number;
+  target_lap: number;
+  total_laps: number;
+  race_progress: number | null;
+}
+
+export type PredictionCompound = Compound | 'INTER' | 'INTERMEDIATE' | 'WET';
+
+export interface WeatherLocation {
+  id?: number | string | null;
+  name: string;
+  location: string | null;
+  country: string | null;
+  latitude: number;
+  longitude: number;
+  timezone: string | null;
+}
+
+export interface WeatherLocationSearchResponse {
+  locations: WeatherLocation[];
+}
+
+export interface WeatherConditionsResponse {
+  available: boolean;
+  date: string;
+  source_name: string;
+  classification: string;
+  prediction_safe: boolean;
+  weather_code: number | null;
+  temperature_2m_min_c: number | null;
+  temperature_2m_max_c: number | null;
+  relative_humidity_2m_mean_pct: number | null;
+  precipitation_sum_mm: number | null;
+  wind_speed_10m_max_kmh: number | null;
+  location: {
+    name: string | null;
+    country: string | null;
+    latitude: number;
+    longitude: number;
+    timezone: string | null;
+  };
 }
 
 export interface OpenF1Session {
@@ -331,6 +399,24 @@ export class ApiService {
 
   predictNextLap(request: LapTimePredictionRequest): Observable<LapTimePredictionResponse> {
     return this.http.post<LapTimePredictionResponse>(this.baseUrl + '/model/predict', request);
+  }
+
+  searchWeatherLocations(query: string): Observable<WeatherLocationSearchResponse> {
+    return this.http.get<WeatherLocationSearchResponse>(
+      this.baseUrl + '/weather/locations?q=' + encodeURIComponent(query),
+    );
+  }
+
+  weatherConditions(location: WeatherLocation, date: string): Observable<WeatherConditionsResponse> {
+    const query = new URLSearchParams({
+      latitude: String(location.latitude),
+      longitude: String(location.longitude),
+      date,
+      timezone: location.timezone || 'auto',
+      location_name: location.name,
+      country: location.country || '',
+    });
+    return this.http.get<WeatherConditionsResponse>(this.baseUrl + '/weather/conditions?' + query.toString());
   }
 
   openF1Sessions(year: number): Observable<OpenF1Session[]> {

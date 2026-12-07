@@ -269,3 +269,64 @@ class ProviderLap(Base):
     is_pit_out_lap: Mapped[bool] = mapped_column(nullable=False, default=False)
 
     session: Mapped[ProviderSession] = relationship(back_populates="laps")
+
+
+class OpenMeteoGeocodeCache(Base):
+    """Cached Open-Meteo geocoding results, keyed by normalized user query."""
+
+    __tablename__ = "openmeteo_geocoding_cache"
+
+    query_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    query: Mapped[str] = mapped_column(String(160), nullable=False)
+    results_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class OpenMeteoDailyCache(Base):
+    """One daily Open-Meteo forecast or observation for a coordinate/date pair."""
+
+    __tablename__ = "openmeteo_daily_cache"
+
+    cache_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    latitude: Mapped[float] = mapped_column(Float, nullable=False)
+    longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    date: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    dataset_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    timezone_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    location_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    country: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    temperature_2m_min_c: Mapped[float | None] = mapped_column(Float, nullable=True)
+    temperature_2m_max_c: Mapped[float | None] = mapped_column(Float, nullable=True)
+    relative_humidity_2m_mean_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    precipitation_sum_mm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    wind_speed_10m_max_kmh: Mapped[float | None] = mapped_column(Float, nullable=True)
+    weather_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    classification: Mapped[str] = mapped_column(String(32), nullable=False)
+    available: Mapped[bool] = mapped_column(nullable=False, default=False)
+    prediction_safe: Mapped[bool] = mapped_column(nullable=False, default=False)
+    fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class HistoricalRaceWeather(Base):
+    """Associate a RaceData race with its cached weather for the event date."""
+
+    __tablename__ = "historical_race_weather"
+
+    race_id: Mapped[int] = mapped_column(
+        ForeignKey("historical_races.race_id", ondelete="CASCADE"), primary_key=True
+    )
+    weather_cache_key: Mapped[str] = mapped_column(
+        ForeignKey("openmeteo_daily_cache.cache_key", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    location_query: Mapped[str] = mapped_column(String(200), nullable=False)
+    associated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    weather: Mapped[OpenMeteoDailyCache] = relationship()

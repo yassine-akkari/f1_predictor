@@ -10,6 +10,7 @@ from app.api import router
 from app.data_api import router as data_router
 from app.db import Base, engine
 from app.model_api import router as model_router
+from app.weather_api import router as weather_router
 from app import models  # noqa: F401 — registers ORM tables before create_all.
 
 
@@ -44,3 +45,4 @@ app.add_middleware(
 app.include_router(router)
 app.include_router(data_router)
 app.include_router(model_router)
+app.include_router(weather_router)
