@@ -5,6 +5,7 @@ __pycache__/
 *.egg-info/
 backend/f1_simulator.db
 backend/.cache/
+backend/artifacts/
 
 # Environment and secrets
 .env

@@ -1,6 +1,7 @@
 import { ChangeDetectorRef, Component, OnInit, ViewEncapsulation, inject } from '@angular/core';
 import { ApiService, RaceSimulationResponse, RaceSummary } from './api.service';
 import { HistoricalDataComponent } from './components/historical-data/historical-data.component';
+import { LapTimeModelComponent } from './components/lap-time-model/lap-time-model.component';
 import { PageFooterComponent } from './components/page-footer/page-footer.component';
 import { PageIntroComponent } from './components/page-intro/page-intro.component';
 import { RaceReplayComponent } from './components/race-replay/race-replay.component';
@@ -14,6 +15,7 @@ import { TopbarComponent } from './components/topbar/topbar.component';
   standalone: true,
   imports: [
     HistoricalDataComponent,
+    LapTimeModelComponent,
     PageFooterComponent,
     PageIntroComponent,
     RaceReplayComponent,

@@ -208,6 +208,36 @@ export interface ProviderSessionDetail extends ProviderSession {
   }>;
 }
 
+export interface LapTimeModelStatus {
+  trained: boolean;
+  device: string;
+  gpu_available: boolean;
+  message: string;
+  source_name?: string;
+  training_rows: number;
+  source_sessions: number;
+  trained_at: string | null;
+  validation_mae_seconds: number | null;
+  model_version: string | null;
+}
+
+export interface LapTimePredictionRequest {
+  session_id: number;
+  driver_code: string;
+  based_on_lap?: number;
+}
+
+export interface LapTimePredictionResponse {
+  predicted_lap_time_seconds: number;
+  previous_lap_time_seconds: number;
+  based_on_lap: number;
+  target_lap: number;
+  model_version: string;
+  device: string;
+  actual_target_lap_time_seconds: number | null;
+  absolute_error_seconds: number | null;
+}
+
 export interface OpenF1Session {
   session_key: number;
   year: number;
@@ -277,6 +307,18 @@ export class ApiService {
 
   providerSession(sessionId: number): Observable<ProviderSessionDetail> {
     return this.http.get<ProviderSessionDetail>(this.baseUrl + '/data/sessions/' + sessionId);
+  }
+
+  lapTimeModelStatus(): Observable<LapTimeModelStatus> {
+    return this.http.get<LapTimeModelStatus>(this.baseUrl + '/model/status');
+  }
+
+  trainLapTimeModel(): Observable<LapTimeModelStatus> {
+    return this.http.post<LapTimeModelStatus>(this.baseUrl + '/model/train', {});
+  }
+
+  predictNextLap(request: LapTimePredictionRequest): Observable<LapTimePredictionResponse> {
+    return this.http.post<LapTimePredictionResponse>(this.baseUrl + '/model/predict', request);
   }
 
   openF1Sessions(year: number): Observable<OpenF1Session[]> {

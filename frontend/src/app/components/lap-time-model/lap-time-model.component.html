@@ -1,0 +1,101 @@
+<section class="model-section" id="model" aria-labelledby="model-title">
+  <div class="model-heading">
+    <div>
+      <p class="section-kicker">05 / MEASURED-LAP MODEL</p>
+      <h2 id="model-title">Next-lap prediction</h2>
+      <p class="model-intro">Train a compact model on RaceData's broad lap-time history plus imported FastF1 and OpenF1 measurements. Provider sessions add tyre context where available.</p>
+    </div>
+    <button type="button" class="model-refresh" (click)="refreshStatus(); loadSessions()" [disabled]="loadingStatus || loadingSessions" aria-label="Refresh model status and sessions">↻ REFRESH</button>
+  </div>
+
+  <div class="model-grid">
+    <article class="model-card training-card" aria-label="Model training controls">
+      <div class="card-title-row">
+        <div>
+          <p class="section-kicker">TRAINING CONSOLE</p>
+          <h3>Lap-time estimator</h3>
+        </div>
+        <span class="model-symbol" aria-hidden="true">⌁</span>
+      </div>
+
+      <div class="model-state" [class.state-ready]="status?.trained" [class.state-waiting]="!status?.trained">
+        <span class="state-indicator"></span>
+        <span>{{ status?.trained ? 'MODEL READY' : 'AWAITING TRAINING' }}</span>
+        <small *ngIf="status?.model_version">{{ status?.model_version }}</small>
+      </div>
+
+      <div class="model-metrics">
+        <div><span>DEVICE</span><strong>{{ status?.device || 'GPU requested' }}</strong></div>
+        <div><span>GPU DETECTED</span><strong>{{ status ? (status.gpu_available ? 'YES' : 'NO') : '—' }}</strong></div>
+        <div><span>TRAINING LAPS</span><strong>{{ (status?.training_rows ?? 0) | number }}</strong></div>
+        <div><span>RICH SESSIONS</span><strong>{{ status?.source_sessions || 0 }}</strong></div>
+        <div><span>VALIDATION MAE</span><strong>{{ validationMaeLabel }}</strong></div>
+      </div>
+
+      <p class="training-note">RaceData supplies broad historical timing coverage. FastF1 and OpenF1 imports add measured session details, including compound and tyre age where available.</p>
+
+      <button type="button" class="train-button" (click)="trainModel()" [disabled]="training || loadingStatus">
+        <span class="spinner" *ngIf="training" aria-hidden="true"></span>
+        {{ training ? 'TRAINING ON GPU…' : status?.trained ? 'RETRAIN MODEL' : 'TRAIN MODEL' }}
+        <span class="button-arrow" *ngIf="!training">↗</span>
+      </button>
+      <small class="device-hint" *ngIf="status && !status.gpu_available">GPU is not detected. Check the NVIDIA driver and CUDA-enabled CatBoost installation before training.</small>
+    </article>
+
+    <article class="model-card prediction-card" aria-label="Next lap prediction form">
+      <div class="card-title-row">
+        <div>
+          <p class="section-kicker">PREDICTION / NEXT CLEAN LAP</p>
+          <h3>Choose a measured session</h3>
+        </div>
+        <span class="model-symbol prediction-symbol" aria-hidden="true">↗</span>
+      </div>
+
+      <label class="model-label" for="modelSession">IMPORTED SESSION</label>
+      <select id="modelSession" class="model-select" [ngModel]="selectedSessionId" (ngModelChange)="selectSession($event)" [disabled]="loadingSessions || !sessions.length">
+        <option [ngValue]="null">{{ loadingSessions ? 'Loading sessions…' : 'Select a session' }}</option>
+        <option *ngFor="let session of sessions" [ngValue]="session.id">{{ session.year }} · {{ session.meeting_name }} · {{ session.session_name }} · {{ session.provider | uppercase }}</option>
+      </select>
+
+      <label class="model-label" for="modelDriver">DRIVER</label>
+      <select id="modelDriver" class="model-select" [ngModel]="selectedDriverCode" (ngModelChange)="selectDriver($event)" [disabled]="!driverCodes.length">
+        <option value="">{{ sessionDetail ? 'Select a driver' : 'Choose a session first' }}</option>
+        <option *ngFor="let code of driverCodes" [value]="code">{{ code }}</option>
+      </select>
+
+      <label class="model-label" for="modelSourceLap">PREDICT FROM LAP</label>
+      <select id="modelSourceLap" class="model-select" [(ngModel)]="selectedBasedOnLap" [disabled]="!sourceLapNumbers.length">
+        <option [ngValue]="null">{{ sourceLapNumbers.length ? 'Select a source lap' : 'No consecutive measured laps' }}</option>
+        <option *ngFor="let lapNumber of sourceLapNumbers" [ngValue]="lapNumber">Lap {{ lapNumber }} → lap {{ lapNumber + 1 }}</option>
+      </select>
+
+      <p class="selected-session" *ngIf="sessionDetail as detail">{{ detail.lap_count | number }} measured laps available · {{ detail.classification | titlecase }} data</p>
+      <div class="empty-sessions" *ngIf="!sessions.length && !loadingSessions">
+        <strong>No imported timing sessions loaded</strong>
+        <span>Import a FastF1 or OpenF1 session in Historical Sources to choose a session for prediction.</span>
+      </div>
+
+      <button type="button" class="predict-button" (click)="predict()" [disabled]="!status?.trained || selectedSessionId === null || !selectedDriverCode || selectedBasedOnLap === null || predicting">
+        <span class="spinner" *ngIf="predicting" aria-hidden="true"></span>
+        {{ predicting ? 'CALCULATING…' : 'PREDICT NEXT LAP' }}
+        <span class="button-arrow" *ngIf="!predicting">↗</span>
+      </button>
+      <p class="prediction-lock" *ngIf="!status?.trained">Train the model before requesting a prediction.</p>
+
+      <div class="prediction-result" *ngIf="prediction as result" role="status">
+        <div class="result-label">ESTIMATED NEXT LAP <span>{{ result.device }}</span></div>
+        <strong>{{ result.predicted_lap_time_seconds | number:'1.3-3' }}<small>s</small></strong>
+        <div class="result-context">{{ selectedDriverCode }} · Lap {{ result.target_lap }} · Based on lap {{ result.based_on_lap }} at {{ result.previous_lap_time_seconds | number:'1.3-3' }}s</div>
+        <div class="result-comparison" *ngIf="result.actual_target_lap_time_seconds !== null; else unavailableActual">
+          <span><small>ACTUAL</small>{{ result.actual_target_lap_time_seconds | number:'1.3-3' }}s</span>
+          <span><small>ABSOLUTE ERROR</small>{{ result.absolute_error_seconds === null ? '—' : (result.absolute_error_seconds | number:'1.3-3') + 's' }}</span>
+        </div>
+        <div class="result-comparison-note" *ngIf="result.actual_target_lap_time_seconds !== null">Retrospective comparison · the target lap was already measured.</div>
+        <ng-template #unavailableActual><div class="result-unavailable">Actual target lap is not available in this imported session.</div></ng-template>
+      </div>
+    </article>
+  </div>
+
+  <div class="model-message" *ngIf="message" [class.message-error]="messageIsError" role="status">{{ message }}</div>
+  <p class="model-footnote">Experimental estimate, not a live timing feed. A held-out-race validation score appears after training; importing more seasons and circuits improves coverage.</p>
+</section>

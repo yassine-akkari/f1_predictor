@@ -6,6 +6,8 @@ An initial full-stack starter for the AI-powered Formula 1 strategy project. It 
 
 The strategy optimizer and race replay remain a prototype, not a source of real race predictions. Tire pace, degradation, uncertainty, car pace deltas, and default race conditions are illustrative assumptions. Results are marked **simulated** in the API and interface. Historical records are stored and displayed separately with their source and historical classification; they do not silently change the illustrative model coefficients.
 
+The separate next-lap estimator is trained from measured lap history with CatBoost. It uses only laps before the target lap, holds out the latest season for validation, and reports its validation error. Treat it as an experiment: older seasons and different circuits can behave differently, and the strategy optimizer does not yet consume these predictions.
+
 The optimizer evaluates dry-race plans using a bounded dynamic program. It requires a change between at least two available compounds. The race simulator adds seeded lap variation and optional Safety Car and rain laps. A Safety Car and rain event are user-selected scenario inputs, not historical probabilities.
 
 ## Project layout
@@ -14,10 +16,12 @@ The optimizer evaluates dry-race plans using a bounded dynamic program. It requi
       app/
         api.py                  Strategy and simulation endpoints
         data_api.py             Historical data endpoints
+        model_api.py            Lap-time model training and prediction endpoints
         db.py                   SQLAlchemy engine and sessions
         models.py               Simulation and imported historical tables
         schemas.py              Validated API contracts
         services/
+          lap_time_model.py     GPU-capable measured-lap training and prediction
           strategy_optimizer.py Tire and pit-window optimizer
           race_simulator.py     Seeded lap-by-lap simulation
           archive_importer.py   Safe RaceData-compatible ZIP/CSV importer
@@ -29,6 +33,7 @@ The optimizer evaluates dry-race plans using a bounded dynamic program. It requi
           strategy-workbench/    Race assumptions and optimizer results
           race-replay/           Lap chart and replay controls
           historical-data/       RaceData, OpenF1, and FastF1 browser/imports
+          lap-time-model/       Model status, training, and next-lap predictions
           saved-simulations/     Stored race list and selection
           page-intro/            Page heading, notice, and error banner
           sidebar/ topbar/ page-footer/
@@ -45,6 +50,8 @@ Start the API in one PowerShell window:
     .\.venv\Scripts\Activate.ps1
     python -m pip install -r requirements.txt
     python -m uvicorn app.main:app --reload --port 8000
+
+The backend reads `backend/.env` automatically. Copy `backend/.env.example` to `backend/.env` on a new checkout. The default `F1_MODEL_DEVICE=GPU` uses CatBoost's CUDA-enabled Windows build when an NVIDIA GPU is available. The training panel reports a clear setup error if the GPU is unavailable; set `F1_MODEL_DEVICE=CPU` only to opt into CPU training. CatBoost's [GPU installation requirements](https://catboost.ai/docs/en/installation/cli-installation-binaries) list Windows support and the NVIDIA driver requirement.
 
 By default, the API stores results in backend/f1_simulator.db using SQLite. To use PostgreSQL instead, set DATABASE_URL before starting the API:
 
@@ -78,15 +85,18 @@ Open http://127.0.0.1:4200. The API's interactive documentation is at http://127
 | POST | /api/data/fastf1/import | Import FastF1 measured session laps |
 | GET | /api/data/sessions | List imported FastF1/OpenF1 sessions |
 | GET | /api/data/sessions/{id} | Read imported provider lap records |
+| GET | /api/model/status | Read model, GPU, data coverage, and validation status |
+| POST | /api/model/train | Train the next-lap estimator on imported measured history |
+| POST | /api/model/predict | Estimate the lap after a selected completed-lap checkpoint |
 
 The API validates race distance, stop counts, stint lengths, event laps, and competitor count. Inputs are deliberately bounded because simulation endpoints run synchronously in this starter.
 
 ## Current scope and next work
 
-The dashboard supports model inputs, compound selection, strategy comparison, optional event laps, race simulation, lap-time charts, replay controls, and saved-run history. The Historical Data section can import the supplied archive, browse races and results, fetch public OpenF1 history, or load FastF1 sessions. The database stores simulation results and imported historical records in separate relational tables.
+The dashboard supports model inputs, compound selection, strategy comparison, optional event laps, race simulation, lap-time charts, replay controls, and saved-run history. The Historical Data section can import the supplied archive, browse races and results, fetch public OpenF1 history, or load FastF1 sessions. The database stores simulation results and imported historical records in separate relational tables. The Model section trains on RaceData lap sequences from 2000 onward plus imported FastF1/OpenF1 laps; the archive has no tire fields, so provider data adds compound and tire-age context when available. Training uses a chronological latest-season holdout and caps usable examples at 600,000. Model files and metadata are stored under the ignored `backend/artifacts/` directory, so each checkout can train its own model.
 
 The archive importer currently loads seven tables: circuits, constructors, drivers, races, results, lap times, and pit stops. It ignores other CSVs in the ZIP. The import is limited to 32 MB compressed and 300 MB expanded; known CSV paths are read in place without extracting archive members. Historical archive lap times do not include tire compounds. FastF1 and OpenF1 provide session-level lap and tire data where available. OpenF1 requests are throttled below its public free-tier request limit. FastF1's recent data may require an active F1TV Access, Pro, or Premium account; configure authentication on the API host using FastF1's supported methods, never in the frontend.
 
-Historical ingestion is not model training. The current optimizer still uses illustrative tire coefficients. Season-specific sporting rules, real competitor strategies, live timing, mechanical failures, traffic/overtaking, background jobs, and database migrations remain future work. Tables are created on API startup.
+The model currently predicts one next lap from a selected recorded-lap checkpoint; it is not a live timing feed or a full race-outcome predictor. The current strategy optimizer still uses illustrative tire coefficients. Season-specific sporting rules, real competitor strategies, live timing, mechanical failures, traffic/overtaking, background training jobs, and database migrations remain future work. Tables are created on API startup.
 
 This development app has no authentication or per-user access controls. Keep it bound to localhost until those controls, production settings, and database migrations are added.
